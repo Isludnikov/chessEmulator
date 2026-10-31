@@ -201,7 +201,7 @@ public class MainFormAnalysisTests
             using var form = new MainForm();
             var game = Play(form, "e2e4");
 
-            // Оценки разбора партии: до хода +0.30, после него −0.40 — ход стоил 0.70.
+            // Оценки разбора партии: до хода +0.30, после него −0.40 — ход стоил 70 сантипешек.
             game.Root.EvalCp = 30;
             game.Current.EvalCp = -40;
 
@@ -212,9 +212,9 @@ public class MainFormAnalysisTests
             Assert.Contains("Ход чёрных. Оценка: -0.40", advice);  // оценка пересчитана на белых
             Assert.Contains("Лучший ход: e5.", advice);
             Assert.Contains("Главный вариант: 1... e5 2. Nf3", advice);
-            Assert.Contains("Сделанный ход e4 уступает лучшему примерно 0.70 пешки.", advice);
+            Assert.Contains("Сделанный ход e4 уступает лучшему примерно 70 сантипешек.", advice);
 
-            // Потерю до трети пешки не называем: это шум оценки, а не ошибка.
+            // Потерю до 30 сантипешек не называем: это шум оценки, а не ошибка.
             game.Current.EvalCp = 10;
             Receive(form, engine, Line(1, 40, "e7e5", "g1f3"));
             Assert.DoesNotContain("уступает", Advice(form));
@@ -268,8 +268,8 @@ public class MainFormAnalysisTests
 
             Assert.Null(nodes[1].Glyph);  // e4: оценка не изменилась
             Assert.Equal("?!", nodes[2].Glyph);  // e5: чёрные отдали пешку оценки — неточность
-            Assert.Equal("?", nodes[3].Glyph);  // Nf3: белые потеряли 1.80 — ошибка
-            Assert.Equal("??", nodes[4].Glyph);  // Nc6: чёрные потеряли 3.60 — зевок
+            Assert.Equal("?", nodes[3].Glyph);  // Nf3: белые потеряли 180 сантипешек — ошибка
+            Assert.Equal("??", nodes[4].Glyph);  // Nc6: чёрные потеряли 360 сантипешек — зевок
             Assert.Null(nodes[5].Glyph);  // Bb5: без потерь
             Assert.Null(nodes[6].Glyph);  // a6: чёрные даже улучшили оценку
 
@@ -334,15 +334,29 @@ public class MainFormAnalysisTests
 
         Assert.Equal($"Соперник ({profile.Title}) сыграл наугад: Nf3.",
             Text(new OpponentChoice(move, OpponentPickKind.Random, 250)));
-        Assert.Equal($"Соперник ({profile.Title}): Nf3 — уступка 1.25 пешки.",
+        Assert.Equal($"Соперник ({profile.Title}): Nf3 — уступка 125 сантипешек.",
             Text(new OpponentChoice(move, OpponentPickKind.Weighted, 125)));
-        Assert.Equal($"Соперник ({profile.Title}): Nf3 — уступка 0.10 пешки.",
+        Assert.Equal($"Соперник ({profile.Title}): Nf3 — уступка 10 сантипешек.",
             Text(new OpponentChoice(move, OpponentPickKind.Weighted, 10)));
 
-        // Уступку меньше десятой пешки не называем: это шум округления, а не поддавки.
+        // Уступку меньше 10 сантипешек не называем: это шум округления, а не поддавки.
         Assert.Equal($"Соперник ({profile.Title}): Nf3.",
             Text(new OpponentChoice(move, OpponentPickKind.Weighted, 9)));
         Assert.Equal($"Соперник ({profile.Title}): Nf3.",
             Text(new OpponentChoice(move, OpponentPickKind.Best, 0)));
+    }
+
+    [Fact(DisplayName = "Главное окно: склонение сантипешек")]
+    public void СклонениеСантипешек()
+    {
+        static string Format(int cp) => (string)Call(null, "Centipawns", cp)!;
+
+        Assert.Equal("1 сантипешка", Format(1));
+        Assert.Equal("2 сантипешки", Format(2));
+        Assert.Equal("5 сантипешек", Format(5));
+        Assert.Equal("11 сантипешек", Format(11));
+        Assert.Equal("21 сантипешка", Format(21));
+        Assert.Equal("112 сантипешек", Format(112));
+        Assert.Equal("123 сантипешки", Format(123));
     }
 }

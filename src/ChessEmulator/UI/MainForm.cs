@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Text;
 using ChessEmulator.App;
 using ChessEmulator.Chess;
@@ -914,11 +913,17 @@ public sealed class MainForm : Form
 
     private string BuildFileName()
     {
-        var white = _game.Headers.GetValueOrDefault("White", "White");
-        var black = _game.Headers.GetValueOrDefault("Black", "Black");
-        var name = $"{white}-{black}-{DateTime.Now:yyyyMMdd}.pgn";
+        var white = PlayerName("White");
+        var black = PlayerName("Black");
+        var name = white == null && black == null
+            ? $"Партия-{DateTime.Now:yyyyMMdd-HHmm}.pgn"
+            : $"{white ?? "Белые"}-{black ?? "Чёрные"}-{DateTime.Now:yyyyMMdd}.pgn";
         foreach (var c in Path.GetInvalidFileNameChars()) name = name.Replace(c, '_');
         return name;
+
+        // «?» в PGN означает «имя неизвестно» — в имя файла его не пускаем.
+        string? PlayerName(string key) =>
+            _game.Headers.GetValueOrDefault(key)?.Trim() is { Length: > 0 } value && value != "?" ? value : null;
     }
 
     private void CopyPgn()
@@ -1717,8 +1722,7 @@ public sealed class MainForm : Form
                 ? parent.EvalCp.Value - node.EvalCp.Value
                 : node.EvalCp.Value - parent.EvalCp.Value;
             if (loss > 30)
-                sb.AppendLine($"Сделанный ход {node.San} уступает лучшему примерно " +
-                              $"{(loss / 100.0).ToString("0.00", CultureInfo.InvariantCulture)} пешки.");
+                sb.AppendLine($"Сделанный ход {node.San} уступает лучшему примерно {Centipawns(loss)}.");
         }
 
         _adviceBox.Text = sb.ToString();
@@ -1940,7 +1944,7 @@ public sealed class MainForm : Form
     }
 
     /// <summary>
-    /// Что показать в строке состояния после хода соперника. Уступку меньше десятой пешки
+    /// Что показать в строке состояния после хода соперника. Уступку меньше 10 сантипешек
     /// не называем: это шум округления, а не поддавки.
     /// </summary>
     private const int OpponentLossNoticeCp = 10;
@@ -1950,10 +1954,18 @@ public sealed class MainForm : Form
         {
             OpponentPickKind.Random => $"Соперник ({profile.Title}) сыграл наугад: {san}.",
             _ when choice.LossCp >= OpponentLossNoticeCp =>
-                $"Соперник ({profile.Title}): {san} — уступка " +
-                $"{(choice.LossCp / 100.0).ToString("0.00", CultureInfo.InvariantCulture)} пешки.",
+                $"Соперник ({profile.Title}): {san} — уступка {Centipawns(choice.LossCp)}.",
             _ => $"Соперник ({profile.Title}): {san}."
         };
+
+    /// <summary>«1 сантипешка», «2 сантипешки», «5 сантипешек».</summary>
+    private static string Centipawns(int cp)
+    {
+        var n = Math.Abs(cp) % 100;
+        var word = n is >= 11 and <= 14 ? "сантипешек"
+            : (n % 10) switch { 1 => "сантипешка", 2 or 3 or 4 => "сантипешки", _ => "сантипешек" };
+        return $"{cp} {word}";
+    }
 
     private async Task AnalyzeWholeGameAsync()
     {

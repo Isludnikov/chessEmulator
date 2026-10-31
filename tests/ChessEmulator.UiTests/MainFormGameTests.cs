@@ -271,11 +271,15 @@ public class MainFormGameTests
             game.Headers["Black"] = "Петров";
             Assert.Matches(@"^Иванов-Петров-\d{8}\.pgn$", (string)Call(form, "BuildFileName")!);
 
-            // Имена по умолчанию («?») и прочие запретные знаки в имя файла не попадают.
+            // Имена по умолчанию («?») в имя файла не попадают.
             game.Headers["White"] = "?";
+            game.Headers["Black"] = "?";
+            Assert.Matches(@"^Партия-\d{8}-\d{4}\.pgn$", (string)Call(form, "BuildFileName")!);
+
+            // Неизвестный игрок заменяется цветом, запретные знаки — подчёркиванием.
             game.Headers["Black"] = "A/B:C";
             var name = (string)Call(form, "BuildFileName")!;
-            Assert.StartsWith("_-A_B_C-", name);
+            Assert.StartsWith("Белые-A_B_C-", name);
             Assert.Equal(-1, name.IndexOfAny(Path.GetInvalidFileNameChars()));
         });
     }
