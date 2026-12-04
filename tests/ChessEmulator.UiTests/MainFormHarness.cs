@@ -31,6 +31,26 @@ internal static class MainFormHarness
         }
     }
 
+    /// <summary>То же для асинхронного теста: настройки остаются временными до конца ожиданий.</summary>
+    public static async Task WithSettingsFileAsync(Func<Task> body)
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "ChessEmulatorTests", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        Environment.SetEnvironmentVariable(AppSettings.PathOverrideVariable, Path.Combine(dir, "settings.json"));
+        try
+        {
+            await body();
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(AppSettings.PathOverrideVariable, null);
+            try { Directory.Delete(dir, recursive: true); } catch (IOException) { }
+        }
+    }
+
+    /// <summary>Вызывает закрытый асинхронный метод формы и возвращает его задачу.</summary>
+    public static Task CallAsync(MainForm form, string name, params object?[] args) => (Task)Call(form, name, args)!;
+
     private static FieldInfo FindField(string name) =>
         typeof(MainForm).GetField(name, Private) ?? throw new MissingFieldException(nameof(MainForm), name);
 

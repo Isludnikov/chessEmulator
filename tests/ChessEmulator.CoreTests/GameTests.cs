@@ -193,12 +193,12 @@ public class GameTests
 
         // Троекратное повторение
         var repetition = GameWith("Nf3", "Nf6", "Ng1", "Ng8", "Nf3", "Nf6", "Ng1", "Ng8");
-        Assert.True(repetition.IsThreefoldRepetition(repetition.Current), "троекратное повторение найдено");
+        Assert.True(Game.IsThreefoldRepetition(repetition.Current), "троекратное повторение найдено");
         // причина ничьей
         Assert.Equal(GameEndReason.ThreefoldRepetition, repetition.EvaluateState(repetition.Current).Reason);
 
         var twofold = GameWith("Nf3", "Nf6", "Ng1", "Ng8");
-        Assert.False(twofold.IsThreefoldRepetition(twofold.Current), "двукратного повторения мало");
+        Assert.False(Game.IsThreefoldRepetition(twofold.Current), "двукратного повторения мало");
     }
 
     [Fact(DisplayName = "Партия: повторение после хода пешкой через клетку")]
@@ -211,7 +211,7 @@ public class GameTests
         foreach (var san in new[] { "a4", "Rh8", "Rb1", "Rh7", "Ra1", "Rh8", "Rb1", "Rh7", "Ra1" })
             Assert.True(game.TryAddSan(san, out _), $"ход {san} находится");
 
-        Assert.True(game.IsThreefoldRepetition(game.Current), "троекратное повторение найдено");
+        Assert.True(Game.IsThreefoldRepetition(game.Current), "троекратное повторение найдено");
         // причина ничьей
         Assert.Equal(GameEndReason.ThreefoldRepetition, game.EvaluateState(game.Current).Reason);
     }

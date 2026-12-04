@@ -11,7 +11,7 @@ namespace ChessEmulator.CoreTests;
 /// </summary>
 public class PerftTests
 {
-    public sealed record Case(string Name, string Fen, int Depth, long Nodes, bool Slow = false);
+    private sealed record Case(string Name, string Fen, int Depth, long Nodes, bool Slow = false);
 
     private static readonly Case[] Cases =
     [

@@ -159,7 +159,7 @@ public sealed class MoveListView : Panel
         _ => _varFont
     };
 
-    private Color ColorFor(Token token) => token.Kind switch
+    private static Color ColorFor(Token token) => token.Kind switch
     {
         TokenKind.San => token.Depth == 0 ? Color.Gainsboro : Color.FromArgb(160, 170, 185),
         TokenKind.MoveNumber => Color.FromArgb(130, 130, 138),

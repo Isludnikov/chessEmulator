@@ -155,14 +155,10 @@ public class SanTests(ITestOutputHelper output)
                 {
                     moves++;
                     var san = pos.ToSan(move);
-                    if (sans.ContainsKey(san))
+                    if (!sans.TryAdd(san, move))
                     {
                         ambiguous++;
                         if (badExamples.Count < 3) badExamples.Add($"{pos.ToFen()} → две записи «{san}»");
-                    }
-                    else
-                    {
-                        sans[san] = move;
                     }
 
                     if (!pos.TryParseSan(san, out var parsed) || parsed != move)

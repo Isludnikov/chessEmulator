@@ -61,10 +61,10 @@ public sealed class UciOption
 /// <summary>Ограничения поиска для команды "go".</summary>
 public sealed class SearchLimits
 {
-    public bool Infinite { get; set; }
-    public int? Depth { get; set; }
-    public int? MoveTimeMs { get; set; }
-    public long? Nodes { get; set; }
+    public bool Infinite { get; init; }
+    public int? Depth { get; init; }
+    public int? MoveTimeMs { get; init; }
+    public long? Nodes { get; init; }
 
     public static SearchLimits AsInfinite() => new() { Infinite = true };
     public static SearchLimits ByDepth(int depth) => new() { Depth = depth };

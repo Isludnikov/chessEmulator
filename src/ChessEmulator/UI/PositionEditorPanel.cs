@@ -38,7 +38,7 @@ internal sealed class PiecePalette : Control
         }
     }
 
-    private int Columns => Order.Length + 1;   // 6 фигур + ластик в нижнем ряду
+    private static int Columns => Order.Length + 1;   // 6 фигур + ластик в нижнем ряду
 
     private Rectangle CellRect(int index)
     {

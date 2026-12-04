@@ -26,10 +26,10 @@ public readonly record struct OpponentChoice(Move Move, OpponentPickKind Kind, i
 public static class OpponentMovePicker
 {
     /// <summary>Мат в условных сотых долях пешки.</summary>
-    public const int MateValue = 100_000;
+    private const int MateValue = 100_000;
 
     /// <summary>Потолок оценки: за десятью пешками разница уже не имеет игрового смысла.</summary>
-    public const int ScoreClampCp = 1000;
+    private const int ScoreClampCp = 1000;
 
     public static OpponentChoice Pick(SearchResult result, Position position,
         DifficultyProfile profile, Random random)

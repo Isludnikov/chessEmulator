@@ -18,7 +18,7 @@ public sealed class UciEngine : IDisposable
 {
     private static readonly Encoding NoBomUtf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
 
-    private SynchronizationContext? _sync = SynchronizationContext.Current;
+    private readonly SynchronizationContext? _sync = SynchronizationContext.Current;
 
     /// <summary>Очередь желающих поговорить с движком: гасить чужой поиск можно только по одному.</summary>
     private readonly SemaphoreSlim _turnstile = new(1, 1);
@@ -26,14 +26,14 @@ public sealed class UciEngine : IDisposable
     /// <summary>Владение каналом команд. Поиск держит его от go до bestmove.</summary>
     private readonly SemaphoreSlim _owner = new(1, 1);
 
-    private readonly object _gate = new();
+    private readonly Lock _gate = new();
 
     /// <summary>
     /// Запись в stdin и снятие процесса. StreamWriter не потокобезопасен, а пишут в него сразу
     /// несколько потоков: сторож, отмена по токену (поток того, кто отменил), владелец аренды.
     /// Без блокировки stop мог бы вклиниться посреди «position … moves» — движок этого не переживёт.
     /// </summary>
-    private readonly object _writeLock = new();
+    private readonly Lock _writeLock = new();
 
     private Process? _process;
     private TaskCompletionSource<bool>? _uciOkTcs;
@@ -550,7 +550,7 @@ public sealed class UciEngine : IDisposable
     {
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var finished = await Task.WhenAny(task, Task.Delay(timeout, cts.Token)).ConfigureAwait(false);
-        cts.Cancel();
+        await cts.CancelAsync().ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
         return finished == task;
     }

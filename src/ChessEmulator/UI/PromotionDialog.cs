@@ -59,7 +59,7 @@ public sealed class PromotionDialog : Form
     /// Номер фигуры под курсором или -1. Обычное деление здесь не годится: оно округляет
     /// к нулю, и точка левее доски попала бы в первую клетку.
     /// </summary>
-    private int IndexAt(Point point)
+    private static int IndexAt(Point point)
     {
         if (point.X < 0 || point.Y < 0 || point.Y >= Cell) return -1;
         var index = point.X / Cell;

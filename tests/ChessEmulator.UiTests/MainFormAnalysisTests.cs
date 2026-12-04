@@ -256,8 +256,7 @@ public class MainFormAnalysisTests
             var game = new Game();
             foreach (var san in new[] { "e4", "e5", "Nf3", "Nc6", "Bb5", "a6" })
                 Assert.True(game.TryAddSan(san, out _), $"ход {san} находится");
-            var nodes = new List<MoveNode> { game.Root };
-            nodes.AddRange(game.MainLine());
+            List<MoveNode> nodes = [game.Root, .. game.MainLine()];
 
             // Оценки с точки зрения белых: исходная позиция и после каждого хода.
             int[] evals = [20, 20, 120, -60, 300, 300, 290];

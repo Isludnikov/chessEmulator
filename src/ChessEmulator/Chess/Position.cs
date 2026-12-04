@@ -18,7 +18,7 @@ public sealed class Position
     public int HalfmoveClock { get; private set; }
     public int FullmoveNumber { get; private set; } = 1;
 
-    public Position() => _squares = new byte[64];
+    private Position() => _squares = new byte[64];
 
     private Position(byte[] squares) => _squares = squares;
 
@@ -331,9 +331,7 @@ public sealed class Position
     private List<Move> GenerateLegalMoves()
     {
         var pseudo = GeneratePseudoLegalMoves();
-        var result = new List<Move>(pseudo.Count);
-        result.AddRange(from move in pseudo let next = ApplyMoveRaw(move) where !next.IsInCheck(SideToMove) select move);
-        return result;
+        return [.. pseudo.Where(move => !ApplyMoveRaw(move).IsInCheck(SideToMove))];
     }
 
     private List<Move> GeneratePseudoLegalMoves()

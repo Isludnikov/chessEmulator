@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace ChessEmulator.Chess;
 
 /// <summary>Узел дерева ходов. Первый потомок — основная линия, остальные — варианты.</summary>
@@ -25,10 +27,10 @@ public sealed class MoveNode
     public string? BestReply { get; set; }
 
     /// <summary>Номер хода в записи партии (1, 2, 3…).</summary>
-    public int MoveNumber { get; init; } = 1;
+    public int MoveNumber { get; private init; } = 1;
 
     /// <summary>Цвет, сделавший этот ход.</summary>
-    public PieceColor SideMoved { get; init; }
+    public PieceColor SideMoved { get; private init; }
 
     public bool IsWhiteMove => SideMoved == PieceColor.White;
 
@@ -67,7 +69,7 @@ public sealed class Game
     {
         ["Event"] = "?",
         ["Site"] = "?",
-        ["Date"] = DateTime.Now.ToString("yyyy.MM.dd"),
+        ["Date"] = DateTime.Now.ToString("yyyy.MM.dd", CultureInfo.InvariantCulture),
         ["Round"] = "?",
         ["White"] = "?",
         ["Black"] = "?",
@@ -107,7 +109,7 @@ public sealed class Game
         Current = Root;
         Headers["Result"] = "*";
         _computedResult = null;
-        Headers["Date"] = DateTime.Now.ToString("yyyy.MM.dd");
+        Headers["Date"] = DateTime.Now.ToString("yyyy.MM.dd", CultureInfo.InvariantCulture);
         if (StartFen != Position.StartFen)
         {
             Headers["FEN"] = StartFen;
@@ -259,7 +261,7 @@ public sealed class Game
 
     // -------------------------------------------------- Определение результата
 
-    public bool IsThreefoldRepetition(MoveNode node)
+    public static bool IsThreefoldRepetition(MoveNode node)
     {
         var key = node.Position.RepetitionKey();
         var count = 0;
@@ -323,5 +325,5 @@ public sealed class Game
         _computedResult = null;
     }
 
-    public void OnChanged() => Changed?.Invoke(this, EventArgs.Empty);
+    private void OnChanged() => Changed?.Invoke(this, EventArgs.Empty);
 }

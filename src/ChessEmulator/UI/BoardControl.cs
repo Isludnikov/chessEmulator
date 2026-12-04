@@ -172,7 +172,7 @@ public sealed class BoardControl : Control
         Invalidate();
     }
 
-    public void ClearSelection()
+    private void ClearSelection()
     {
         _selected = Sq.None;
         _targets.Clear();
@@ -461,7 +461,7 @@ public sealed class BoardControl : Control
         g.SmoothingMode = smoothing;
 
         var shift = Math.Max(1f, _squareSize * 0.06f);
-        using (var shadowPath = RoundedPath(new RectangleF(plate.X, plate.Y + shift, plate.Width, plate.Height), radius))
+        using (var shadowPath = RoundedPath(plate with { Y = plate.Y + shift }, radius))
         using (var shadow = new SolidBrush(BannerShadow))
             g.FillPath(shadow, shadowPath);
 

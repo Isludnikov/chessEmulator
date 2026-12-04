@@ -18,7 +18,7 @@ internal static class GameResultText
         IsFinished(state) && node.Children.Count == 0;
 
     /// <summary>Причина окончания: «Мат», «Пат», «Правило 50 ходов». Для незаконченной партии — пусто.</summary>
-    public static string Reason(GameEndReason reason) => reason switch
+    private static string Reason(GameEndReason reason) => reason switch
     {
         GameEndReason.Checkmate => "Мат",
         GameEndReason.Stalemate => "Пат",

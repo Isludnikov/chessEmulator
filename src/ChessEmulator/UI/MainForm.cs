@@ -93,6 +93,13 @@ public sealed class MainForm : Form
     private bool _restartingEngine;
     private DateTime _lastEngineRestartUtc = DateTime.MinValue;
 
+    /// <summary>
+    /// Итог последнего действия движка («Разбор партии завершён.», «Движок не предложил ход.»).
+    /// Сразу за таким сообщением возвращается постоянный анализ, и без этого поля он затирал бы
+    /// его раньше, чем человек успеет прочесть. Живёт, пока позиция на доске не сменится.
+    /// </summary>
+    private string? _statusNotice;
+
     private string? _engineLimitFen;
     private string? _engineLimit;
 
@@ -278,7 +285,7 @@ public sealed class MainForm : Form
         _difficultyBox.Name = "difficultyBox";
         _difficultyBox.DropDownStyle = ComboBoxStyle.DropDownList;
         _difficultyBox.Width = 150;
-        _difficultyBox.Items.AddRange([.. Difficulty.All.Select(p => (object)p.Title)]);
+        _difficultyBox.Items.AddRange([.. Difficulty.All.Select(object (p) => p.Title)]);
         _difficultyBox.SelectedIndex = Difficulty.IndexOf(_settings.Difficulty);
 
         _difficultyHint.AutoSize = true;
@@ -1124,6 +1131,7 @@ public sealed class MainForm : Form
         // Сообщение о ходе соперника относится к предыдущей позиции: при переходе на другой
         // ход оно перестаёт быть правдой. Ход соперника выставит его заново уже после RefreshAll.
         _opponentStatus.Text = string.Empty;
+        _statusNotice = null;
 
         // Проверяем раньше запущенности движка: панель пуста по воле пользователя, а состояние
         // движка и так видно в строке внизу.
@@ -1290,12 +1298,12 @@ public sealed class MainForm : Form
     /// </summary>
     private async Task ApplyEngineOptionsAsync(UciEngine engine)
     {
-        var options = new List<KeyValuePair<string, string>>
-        {
+        List<KeyValuePair<string, string>> options =
+        [
             new("Threads", _settings.Threads.ToString()),
-            new("Hash", _settings.HashMb.ToString())
-        };
-        options.AddRange(Difficulty.FullStrengthOptions(_settings.MultiPv));
+            new("Hash", _settings.HashMb.ToString()),
+            .. Difficulty.FullStrengthOptions(_settings.MultiPv)
+        ];
 
         await engine.ApplyOptionsAsync(options);
     }
@@ -1434,10 +1442,11 @@ public sealed class MainForm : Form
     {
         try
         {
-            var path = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-                "ChessEmulator", "uci-hang.log");
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            // Именно рядом с файлом настроек, а не по жёсткому пути: тесты уводят настройки
+            // во временную папку, и отчёт должен уйти туда же, а не в настоящий профиль.
+            var dir = Path.GetDirectoryName(AppSettings.SettingsPath) ?? string.Empty;
+            var path = Path.Combine(dir, "uci-hang.log");
+            if (dir.Length > 0) Directory.CreateDirectory(dir);
 
             var report = new StringBuilder();
             report.AppendLine($"{DateTime.Now:u}  движок не отвечает: {reason}");
@@ -1555,6 +1564,16 @@ public sealed class MainForm : Form
         _ = RefreshAnalysisAsync();
     }
 
+    /// <summary>Показывает итог действия движка так, чтобы возврат к анализу его не стёр.</summary>
+    private void ShowNotice(string text)
+    {
+        _statusNotice = text;
+        _searchStatus.Text = text;
+    }
+
+    /// <summary>Строка состояния простаивающего анализа; итог последнего действия важнее неё.</summary>
+    private void SetIdleStatus(string text) => _searchStatus.Text = _statusNotice ?? text;
+
     private async Task RefreshAnalysisAsync()
     {
         var generation = ++_analysisGeneration;
@@ -1582,20 +1601,20 @@ public sealed class MainForm : Form
 
         if (!_settings.AnalysisRuns)
         {
-            _searchStatus.Text = string.Empty;
+            SetIdleStatus(string.Empty);
             return;
         }
 
         if (EngineLimit != null)
         {
-            _searchStatus.Text = "Анализ недоступен: движок не принимает эту позицию.";
+            SetIdleStatus("Анализ недоступен: движок не принимает эту позицию.");
             return;
         }
 
         var position = _game.CurrentPosition;
         if (position.LegalMoves.Count == 0)
         {
-            _searchStatus.Text = "Позиция окончена — анализ не требуется.";
+            SetIdleStatus("Позиция окончена — анализ не требуется.");
             return;
         }
 
@@ -1645,7 +1664,7 @@ public sealed class MainForm : Form
         if (_lines.TryGetValue(1, out var best))
         {
             _evalBar.SetEvaluation(best.WhiteCp(whiteToMove), best.WhiteMate(whiteToMove));
-            _searchStatus.Text =
+            _searchStatus.Text = (_statusNotice is { } notice ? notice + "  •  " : string.Empty) +
                 $"глубина {best.Depth}/{best.SelDepth}  •  {FormatNumber(best.Nodes)} узлов  •  " +
                 $"{FormatNumber(best.Nps)} узлов/с  •  {best.TimeMs / 1000.0:0.0} с";
             UpdateAdvice(best);
@@ -1840,6 +1859,7 @@ public sealed class MainForm : Form
         _engineBusyWithMove = true;
         UpdateEngineControlsEnabled();
         _board.InteractionEnabled = false;
+        _statusNotice = null;
         _searchStatus.Text = "Движок думает…";
 
         // Ход поставлен на доску: анализ новой позиции тогда уже запустил RefreshAll.
@@ -1867,7 +1887,7 @@ public sealed class MainForm : Form
 
             if (!StillCurrent())
             {
-                if (moveSeq == _engineMoveSeq) _searchStatus.Text = "Позиция изменилась — ход движка отменён.";
+                if (moveSeq == _engineMoveSeq) ShowNotice("Позиция изменилась — ход движка отменён.");
                 return;
             }
 
@@ -1875,7 +1895,7 @@ public sealed class MainForm : Form
             var choice = OpponentMovePicker.Pick(result, position, profile, _random);
             if (!choice.Found)
             {
-                _searchStatus.Text = "Движок не предложил ход.";
+                ShowNotice("Движок не предложил ход.");
                 return;
             }
 
@@ -1889,7 +1909,7 @@ public sealed class MainForm : Form
                 if (left > 0) await Task.Delay(left);
                 if (!StillCurrent())
                 {
-                    if (moveSeq == _engineMoveSeq) _searchStatus.Text = "Позиция изменилась — ход движка отменён.";
+                    if (moveSeq == _engineMoveSeq) ShowNotice("Позиция изменилась — ход движка отменён.");
                     return;
                 }
             }
@@ -1927,7 +1947,7 @@ public sealed class MainForm : Form
         }
         catch (Exception ex)
         {
-            if (moveSeq == _engineMoveSeq) _searchStatus.Text = "Ошибка движка: " + ex.Message;
+            if (moveSeq == _engineMoveSeq) ShowNotice("Ошибка движка: " + ex.Message);
         }
         finally
         {
@@ -2010,13 +2030,13 @@ public sealed class MainForm : Form
         // Разбор объявляем занятым до первого await: иначе за время остановки анализа успели бы
         // стартовать второй разбор (повторный клик) или ход соперника ослабленным движком.
         var cts = new CancellationTokenSource();
+        _statusNotice = null;
         _gameAnalysisCts = cts;
         var token = cts.Token;
         var engine = _engine;
         var startFen = _game.StartFen;
 
-        var nodes = new List<MoveNode> { _game.Root };
-        nodes.AddRange(line);
+        List<MoveNode> nodes = [_game.Root, .. line];
 
         _progress.Visible = true;
         _progress.Minimum = 0;
@@ -2067,15 +2087,15 @@ public sealed class MainForm : Form
             }
 
             AnnotateBlunders(nodes);
-            _searchStatus.Text = "Разбор партии завершён.";
+            ShowNotice("Разбор партии завершён.");
         }
         catch (OperationCanceledException)
         {
-            _searchStatus.Text = "Разбор партии прерван.";
+            ShowNotice("Разбор партии прерван.");
         }
         catch (Exception ex)
         {
-            _searchStatus.Text = "Ошибка разбора: " + ex.Message;
+            ShowNotice("Ошибка разбора: " + ex.Message);
         }
         finally
         {
@@ -2090,7 +2110,7 @@ public sealed class MainForm : Form
     }
 
     /// <summary>Расставляет знаки ?!, ? и ?? по потере оценки относительно предыдущей позиции.</summary>
-    private void AnnotateBlunders(List<MoveNode> nodes)
+    private static void AnnotateBlunders(List<MoveNode> nodes)
     {
         const int mateScore = 10000;
 

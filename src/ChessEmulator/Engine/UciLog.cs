@@ -20,7 +20,7 @@ public readonly record struct UciLogEntry(DateTime Time, string Text)
 /// </summary>
 public sealed class UciLog(int capacity = 3000)
 {
-    private readonly object _gate = new();
+    private readonly Lock _gate = new();
     private readonly Queue<UciLogEntry> _entries = new();
 
     public int Capacity { get; } = Math.Max(1, capacity);
