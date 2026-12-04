@@ -1,19 +1,21 @@
-using System.Reflection;
 using ChessEmulator.App;
 using ChessEmulator.Chess;
 using ChessEmulator.Engine;
 using ChessEmulator.UI;
+using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Media;
 using Xunit;
-using static ChessEmulator.UiTests.MainFormHarness;
+using static ChessEmulator.UiTests.MainWindowHarness;
 
 namespace ChessEmulator.UiTests;
 
 /// <summary>
 /// Главное окно с живым движком: запуск, ход соперника, подсказка, разбор партии, зависание
 /// и перезапуск. Движок — поддельный, из tests/FakeUciEngine: на любой go он отвечает e2e4.
-/// Окно по-прежнему не показывается, поэтому движок поднимаем тем же методом, что и событие Shown.
+/// Окно по-прежнему не показывается, поэтому движок поднимаем тем же методом, что и событие Opened.
 /// </summary>
-public class MainFormEngineTests
+public class MainWindowEngineTests
 {
     /// <summary>
     /// Поддельный движок кладётся в выходную папку теста ссылкой на проект FakeUciEngine.
@@ -21,7 +23,7 @@ public class MainFormEngineTests
     /// </summary>
     private static string FakeEnginePath =>
         Environment.GetEnvironmentVariable("CHESS_TESTS_ENGINE")
-        ?? Path.Combine(AppContext.BaseDirectory, "FakeUciEngine.exe");
+        ?? Path.Combine(AppContext.BaseDirectory, "FakeUciEngine" + EngineLocator.ExecutableSuffix);
 
     private const int EngineWhiteMode = 2;  // «Играю чёрными — движок белыми»
     private const int EngineBlackMode = 1;  // «Играю белыми — движок чёрными»
@@ -29,10 +31,10 @@ public class MainFormEngineTests
     /// <summary>
     /// Создаёт окно с настройками, в которых прописан поддельный движок. Постоянный анализ
     /// по умолчанию выключен: бесконечный поиск не кончается сам, и задачи окна нельзя было бы
-    /// дождаться. Движок закрываем сами — окно делает это только в FormClosing.
+    /// дождаться. Движок закрываем сами — окно делает это только при закрытии.
     /// </summary>
-    private static Task WithFormAsync(Func<MainForm, Task> body, Action<AppSettings>? configure = null) =>
-        WithSettingsFileAsync(async () =>
+    private static Task WithFormAsync(Func<MainWindow, Task> body, Action<AppSettings>? configure = null) =>
+        Ui.Run(() => WithSettingsFileAsync(async () =>
         {
             var settings = new AppSettings
             {
@@ -44,7 +46,7 @@ public class MainFormEngineTests
             configure?.Invoke(settings);
             settings.Save();
 
-            using var form = new MainForm();
+            var form = new MainWindow();
             try
             {
                 await body(form);
@@ -53,34 +55,34 @@ public class MainFormEngineTests
             {
                 Engine(form).Dispose();
             }
-        });
+        }));
 
-    private static Task StartEngine(MainForm form) => CallAsync(form, "AutoStartEngineAsync");
+    private static Task StartEngine(MainWindow form) => CallAsync(form, "AutoStartEngineAsync");
 
-    private static UciEngine Engine(MainForm form) => Field<UciEngine>(form, "_engine");
+    private static UciEngine Engine(MainWindow form) => Field<UciEngine>(form, "_engine");
 
-    private static string EngineStatus(MainForm form) => Field<ToolStripStatusLabel>(form, "_engineStatus").Text!;
+    private static string EngineStatus(MainWindow form) => Field<TextBlock>(form, "_engineStatus").Text!;
 
-    private static string SearchStatus(MainForm form) => Field<ToolStripStatusLabel>(form, "_searchStatus").Text ?? "";
+    private static string SearchStatus(MainWindow form) => Field<TextBlock>(form, "_searchStatus").Text ?? "";
 
-    private static string OpponentStatus(MainForm form) =>
-        Field<ToolStripStatusLabel>(form, "_opponentStatus").Text ?? "";
+    private static string OpponentStatus(MainWindow form) =>
+        Field<TextBlock>(form, "_opponentStatus").Text ?? "";
 
-    private static string Advice(MainForm form) => Field<RichTextBox>(form, "_adviceBox").Text;
+    private static string Advice(MainWindow form) => Field<TextBlock>(form, "_adviceBox").Text ?? "";
+    private static EngineLineRow Row(ListBox lines, int index) => (EngineLineRow)lines.Items[index]!;
 
-    private static BoardControl Board(MainForm form) => Field<BoardControl>(form, "_board");
+    private static BoardControl Board(MainWindow form) => Field<BoardControl>(form, "_board");
 
-    private static List<BoardArrow> Arrows(MainForm form)
+    private static List<BoardArrow> Arrows(MainWindow form)
     {
-        var field = typeof(BoardControl).GetField("_arrows", BindingFlags.Instance | BindingFlags.NonPublic)!;
-        return (List<BoardArrow>)field.GetValue(Board(form))!;
+        return [.. Board(form).Arrows];
     }
 
     /// <summary>Команды, ушедшие движку, в порядке отправки.</summary>
-    private static List<string> Sent(MainForm form) =>
+    private static List<string> Sent(MainWindow form) =>
         [.. Field<UciLog>(form, "_uciLog").Snapshot().Select(e => e.Text).Where(t => t.StartsWith("> "))];
 
-    private static Task EngineMove(MainForm form, bool applyToBoard) =>
+    private static Task EngineMove(MainWindow form, bool applyToBoard) =>
         CallAsync(form, "PlayEngineMoveAsync", applyToBoard, false);
 
     /// <summary>Ждёт условия, не останавливая очередь сообщений окна.</summary>
@@ -102,18 +104,18 @@ public class MainFormEngineTests
         engine.SilenceTimeout = TimeSpan.FromMilliseconds(400);
     }
 
-    [WinFormsFact(DisplayName = "Главное окно: движок из настроек запускается и готов к работе")]
+    [Fact(DisplayName = "Главное окно: движок из настроек запускается и готов к работе")]
     public Task ЗапускДвижка() => WithFormAsync(async form =>
     {
-        Assert.False(Field<Button>(form, "_hintButton").Enabled, "без движка подсказку не спросить");
+        Assert.False(Field<Button>(form, "_hintButton").IsEnabled, "без движка подсказку не спросить");
 
         await StartEngine(form);
 
         Assert.True(Engine(form).IsRunning, "движок запущен");
         Assert.Equal("Движок: FakeFish 1.2", EngineStatus(form));
         Assert.Equal("FakeFish 1.2 готов к работе.", Advice(form));
-        Assert.True(Field<Button>(form, "_hintButton").Enabled, "кнопки движка открыты");
-        Assert.True(Field<Button>(form, "_playBestButton").Enabled);
+        Assert.True(Field<Button>(form, "_hintButton").IsEnabled, "кнопки движка открыты");
+        Assert.True(Field<Button>(form, "_playBestButton").IsEnabled);
 
         // Движок получил постоянные параметры и начал новую партию.
         var sent = Sent(form);
@@ -122,7 +124,7 @@ public class MainFormEngineTests
         Assert.Equal(FakeEnginePath, AppSettings.Load().EnginePath);  // путь запомнен
     });
 
-    [WinFormsFact(DisplayName = "Главное окно: файл движка не запустился — окно сообщает об ошибке")]
+    [Fact(DisplayName = "Главное окно: файл движка не запустился — окно сообщает об ошибке")]
     public Task ОшибкаЗапуска() => WithFormAsync(async form =>
     {
         var missing = Path.Combine(Path.GetTempPath(), "нет-такого-движка-" + Guid.NewGuid().ToString("N") + ".exe");
@@ -132,32 +134,33 @@ public class MainFormEngineTests
         Assert.False(Engine(form).IsRunning);
         Assert.Equal("Движок: ошибка запуска", EngineStatus(form));
         Assert.StartsWith("Не удалось запустить движок:", Advice(form));
-        Assert.False(Field<Button>(form, "_hintButton").Enabled);
+        Assert.False(Field<Button>(form, "_hintButton").IsEnabled);
     });
 
-    [WinFormsFact(DisplayName = "Главное окно: постоянный анализ показывает варианты, пробел его останавливает")]
+    [Fact(DisplayName = "Главное окно: постоянный анализ показывает варианты, пробел его останавливает")]
     public Task ПостоянныйАнализ() => WithFormAsync(async form =>
     {
         // Запуск не кончится, пока идёт бесконечный анализ, поэтому его не ждём.
         var start = StartEngine(form);
-        var lines = Field<ListView>(form, "_linesView");
+        var lines = Field<ListBox>(form, "_linesView");
         await WaitFor(() => lines.Items.Count == 2, "строки анализа в списке вариантов");
 
-        Assert.Equal("1. e4 e5 2. Nf3", lines.Items[0].SubItems[2].Text);
-        Assert.Equal("1. d4 d5", lines.Items[1].SubItems[2].Text);
+        Assert.Equal("1. e4 e5 2. Nf3", Row(lines, 0).Line);
+        Assert.Equal("1. d4 d5", Row(lines, 1).Line);
         Assert.Contains("Лучший ход: e4.", Advice(form));
         Assert.Contains(Arrows(form), a => new Move(a.From, a.To).ToUci() == "e2e4");
         Assert.Contains("> go infinite", Sent(form));
 
-        Assert.True(Key(form, Keys.Space), "пробел выключает анализ");
+        Assert.True(Hit(form, Key.Space), "пробел выключает анализ");
         await start;  // движок ответил на stop — поиск закончился
 
         Assert.Contains("> stop", Sent(form));
         Assert.False(Engine(form).IsSearching, "анализ остановлен");
-        Assert.Equal(string.Empty, SearchStatus(form));
+        // Строку состояния чистит продолжение того же stop; оно может стоять в очереди за нами.
+        await WaitFor(() => SearchStatus(form) == string.Empty, "строка состояния очищена");
     }, settings => settings.AutoAnalyze = true);
 
-    [WinFormsFact(DisplayName = "Главное окно: подсказка показывает ход стрелкой, но не делает его")]
+    [Fact(DisplayName = "Главное окно: подсказка показывает ход стрелкой, но не делает его")]
     public Task Подсказка() => WithFormAsync(async form =>
     {
         await StartEngine(form);
@@ -172,11 +175,11 @@ public class MainFormEngineTests
         // Движок свободен, доска снова отвечает.
         Assert.False(Field<bool>(form, "_engineBusyWithMove"));
         Assert.True(Board(form).InteractionEnabled);
-        Assert.True(Field<Button>(form, "_hintButton").Enabled);
+        Assert.True(Field<Button>(form, "_hintButton").IsEnabled);
         Assert.Contains("> go movetime 100", Sent(form));
     });
 
-    [WinFormsFact(DisplayName = "Главное окно: «сыграть лучший» ставит ход движка на доску")]
+    [Fact(DisplayName = "Главное окно: «сыграть лучший» ставит ход движка на доску")]
     public Task СыгратьЛучший() => WithFormAsync(async form =>
     {
         await StartEngine(form);
@@ -191,7 +194,7 @@ public class MainFormEngineTests
         Assert.True(Board(form).InteractionEnabled);
     });
 
-    [WinFormsFact(DisplayName = "Главное окно: движок, играющий белыми, ходит сразу после запуска")]
+    [Fact(DisplayName = "Главное окно: движок, играющий белыми, ходит сразу после запуска")]
     public Task ДвижокИграетБелыми() => WithFormAsync(async form =>
     {
         Field<ComboBox>(form, "_playModeBox").SelectedIndex = EngineWhiteMode;
@@ -210,7 +213,7 @@ public class MainFormEngineTests
         Assert.DoesNotContain(Sent(form), c => c.Contains("Skill Level value 0"));
     });
 
-    [WinFormsFact(DisplayName = "Главное окно: слабый соперник ослабляется на один ход, затем сила возвращается")]
+    [Fact(DisplayName = "Главное окно: слабый соперник ослабляется на один ход, затем сила возвращается")]
     public Task СлабыйСоперник() => WithFormAsync(async form =>
     {
         Field<ComboBox>(form, "_playModeBox").SelectedIndex = EngineWhiteMode;
@@ -234,7 +237,7 @@ public class MainFormEngineTests
         Assert.Contains("> go depth 4 movetime 100", Sent(form));
     }, settings => settings.Difficulty = DifficultyLevel.Beginner);
 
-    [WinFormsFact(DisplayName = "Главное окно: невозможный ход движка на доску не попадает")]
+    [Fact(DisplayName = "Главное окно: невозможный ход движка на доску не попадает")]
     public Task НевозможныйХодДвижка() => WithFormAsync(async form =>
     {
         Field<ComboBox>(form, "_playModeBox").SelectedIndex = EngineBlackMode;
@@ -254,11 +257,11 @@ public class MainFormEngineTests
 
         // Возврат к анализу сообщение не стирает; оно уходит вместе с позицией.
         Assert.Equal("Движок не предложил ход.", SearchStatus(form));
-        Key(form, Keys.Left);
+        Hit(form, Key.Left);
         Assert.Equal(string.Empty, SearchStatus(form));
     });
 
-    [WinFormsFact(DisplayName = "Главное окно: новая партия сообщается движку")]
+    [Fact(DisplayName = "Главное окно: новая партия сообщается движку")]
     public Task НоваяПартия() => WithFormAsync(async form =>
     {
         await StartEngine(form);
@@ -273,7 +276,7 @@ public class MainFormEngineTests
         Assert.Equal(2, Sent(form).Count(c => c == "> ucinewgame"));  // при запуске и сейчас
     });
 
-    [WinFormsFact(DisplayName = "Главное окно: разбор партии оценивает каждую позицию")]
+    [Fact(DisplayName = "Главное окно: разбор партии оценивает каждую позицию")]
     public Task РазборПартии() => WithFormAsync(async form =>
     {
         await StartEngine(form);
@@ -298,18 +301,18 @@ public class MainFormEngineTests
 
         Assert.Null(Field<CancellationTokenSource?>(form, "_gameAnalysisCts"));
         Assert.True(Board(form).InteractionEnabled, "после разбора доска открыта");
-        Assert.True(Field<Button>(form, "_hintButton").Enabled);
+        Assert.True(Field<Button>(form, "_hintButton").IsEnabled);
     });
 
-    [WinFormsFact(DisplayName = "Главное окно: итог разбора виден и при вернувшемся постоянном анализе")]
+    [Fact(DisplayName = "Главное окно: итог разбора виден и при вернувшемся постоянном анализе")]
     public Task ИтогРазбораПриАнализе() => WithFormAsync(async form =>
     {
         var start = StartEngine(form);  // не кончится, пока идёт бесконечный анализ
-        var lines = Field<ListView>(form, "_linesView");
+        var lines = Field<ListBox>(form, "_linesView");
         await WaitFor(() => lines.Items.Count == 2, "строки анализа до разбора");
 
         Play(form, "e2e4", "e7e5");
-        Key(form, Keys.Home);  // в начальной позиции ход движка e2e4 законен — анализ покажет строки
+        Hit(form, Key.Home);  // в начальной позиции ход движка e2e4 законен — анализ покажет строки
 
         // После разбора анализ возвращается сам и пишет в ту же строку состояния.
         var analysis = CallAsync(form, "AnalyzeWholeGameAsync");
@@ -318,17 +321,17 @@ public class MainFormEngineTests
 
         Assert.StartsWith("Разбор партии завершён.  •  глубина ", SearchStatus(form));
 
-        Key(form, Keys.Space);  // останавливаем анализ, чтобы дождаться задач окна
+        Hit(form, Key.Space);  // останавливаем анализ, чтобы дождаться задач окна
         await analysis;
         await start;
         Assert.StartsWith("Разбор партии завершён.", SearchStatus(form));
 
         // Сообщение относится к позиции, на которой получено: ушли с неё — его нет.
-        Key(form, Keys.Right);
+        Hit(form, Key.Right);
         Assert.DoesNotContain("Разбор партии", SearchStatus(form));
     }, settings => settings.AutoAnalyze = true);
 
-    [WinFormsFact(DisplayName = "Главное окно: повторная команда разбора прерывает его")]
+    [Fact(DisplayName = "Главное окно: повторная команда разбора прерывает его")]
     public Task РазборПрерывается() => WithFormAsync(async form =>
     {
         await StartEngine(form);
@@ -338,7 +341,7 @@ public class MainFormEngineTests
         var analysis = CallAsync(form, "AnalyzeWholeGameAsync");
         Assert.NotNull(Field<CancellationTokenSource?>(form, "_gameAnalysisCts"));
         Assert.False(Board(form).InteractionEnabled, "во время разбора доска закрыта");
-        Assert.False(Field<Button>(form, "_hintButton").Enabled);
+        Assert.False(Field<Button>(form, "_hintButton").IsEnabled);
 
         // Ход человека во время разбора не принимается.
         Play(form, "g1f3");
@@ -356,7 +359,7 @@ public class MainFormEngineTests
         Assert.True(Board(form).InteractionEnabled);
     });
 
-    [WinFormsFact(DisplayName = "Главное окно: зависший движок перезапускается, повторное зависание — уже нет")]
+    [Fact(DisplayName = "Главное окно: зависший движок перезапускается, повторное зависание — уже нет")]
     public Task ЗависаниеДвижка() => WithFormAsync(async form =>
     {
         await StartEngine(form);
@@ -377,7 +380,7 @@ public class MainFormEngineTests
         Assert.True(second.IsRunning, "новый движок запущен");
         Assert.False(Field<bool>(form, "_engineBusyWithMove"), "флаг занятости отобран у пропавшего хода");
         Assert.True(Board(form).InteractionEnabled);
-        Assert.True(Field<Button>(form, "_hintButton").Enabled);
+        Assert.True(Field<Button>(form, "_hintButton").IsEnabled);
 
         var log = Field<UciLog>(form, "_uciLog").Snapshot().Select(e => e.Text).ToList();
         Assert.Contains(log, t => t.StartsWith("* движок не отвечает:"));
@@ -398,6 +401,6 @@ public class MainFormEngineTests
         Assert.False(second.IsRunning, "повторно зависший движок не перезапущен");
         Assert.Equal("Движок: не отвечает", EngineStatus(form));
         Assert.StartsWith("Движок не отвечает:", SearchStatus(form));
-        Assert.False(Field<Button>(form, "_hintButton").Enabled);
+        Assert.False(Field<Button>(form, "_hintButton").IsEnabled);
     });
 }

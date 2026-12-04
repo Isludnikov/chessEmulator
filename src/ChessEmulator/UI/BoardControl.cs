@@ -1,6 +1,8 @@
-using System.ComponentModel;
-using System.Drawing.Drawing2D;
-using System.Drawing.Text;
+using System.Globalization;
+using Avalonia;
+using Avalonia.Input;
+using Avalonia.Media;
+using Avalonia.Media.Immutable;
 using ChessEmulator.Chess;
 
 namespace ChessEmulator.UI;
@@ -10,15 +12,8 @@ public sealed class MoveMadeEventArgs(Move move) : EventArgs
     public Move Move { get; } = move;
 }
 
-public sealed class PromotionEventArgs(PieceColor color) : EventArgs
-{
-    public PieceColor Color { get; } = color;
-    public PieceType Selected { get; set; } = PieceType.Queen;
-    public bool Cancelled { get; set; }
-}
-
 /// <summary>Стрелка на доске (подсказка движка).</summary>
-public readonly record struct BoardArrow(int From, int To, Color Color, float Weight = 1f);
+public readonly record struct BoardArrow(int From, int To, Color Color, double Weight = 1);
 
 /// <summary>Цвета плашки с результатом партии: сама плашка, её текст и кайма со счётом.</summary>
 public readonly record struct BoardBannerStyle(Color Plate, Color Text, Color Accent);
@@ -31,10 +26,10 @@ public enum BoardMode
 }
 
 /// <summary>Щелчок по клетке в режиме редактирования.</summary>
-public sealed class EditSquareEventArgs(int square, MouseButtons button) : EventArgs
+public sealed class EditSquareEventArgs(int square, MouseButton button) : EventArgs
 {
     public int Square { get; } = square;
-    public MouseButtons Button { get; } = button;
+    public MouseButton Button { get; } = button;
 }
 
 /// <summary>Перетаскивание фигуры в режиме редактирования. <see cref="To"/> = Sq.None — фигуру сбросили мимо доски.</summary>
@@ -45,8 +40,11 @@ public sealed class EditDragEventArgs(int from, int to) : EventArgs
 }
 
 /// <summary>Интерактивная шахматная доска: отрисовка позиции, ходы мышью, подсветки и стрелки.</summary>
-public sealed class BoardControl : Control
+public sealed class BoardControl : PointerControl
 {
+    /// <summary>На столько точек надо сдвинуть мышь, чтобы щелчок стал перетаскиванием.</summary>
+    internal const int DragThreshold = 4;
+
     private Position _position = Position.FromFen(Position.StartFen);
     private bool _flipped;
     private int _selected = Sq.None;
@@ -56,39 +54,49 @@ public sealed class BoardControl : Control
     private bool _dragging;
     private readonly List<int> _targets = [];
     private readonly List<BoardArrow> _arrows = [];
-    private Move _lastMove = Chess.Move.None;
+    private Move _lastMove = Move.None;
     private Point _dragOrigin;
+
+    /// <summary>Открыт выбор фигуры превращения: пока он не закрыт, доска ходов не принимает.</summary>
+    private bool _choosingPromotion;
 
     private string? _bannerHeadline;
     private string _bannerScore = string.Empty;
     private BoardBannerStyle _bannerStyle;
 
     private int _squareSize = 64;
-    private Rectangle _boardRect;
+    private Rect _boardRect;
 
-    private static readonly Color LightSquare = Color.FromArgb(240, 217, 181);
-    private static readonly Color DarkSquare = Color.FromArgb(181, 136, 99);
-    private static readonly Color LastMoveTint = Color.FromArgb(120, 255, 214, 92);
-    private static readonly Color SelectedTint = Color.FromArgb(140, 106, 190, 255);
-    private static readonly Color CheckTint = Color.FromArgb(150, 220, 70, 60);
-    private static readonly Color HoverTint = Color.FromArgb(60, 255, 255, 255);
+    internal static readonly Color BackColor = Color.FromRgb(40, 40, 42);
+    internal static readonly Color LightSquare = Color.FromRgb(240, 217, 181);
+    internal static readonly Color DarkSquare = Color.FromRgb(181, 136, 99);
+
+    private static readonly IBrush Background = new ImmutableSolidColorBrush(BackColor);
+    private static readonly IBrush LightBrush = new ImmutableSolidColorBrush(LightSquare);
+    private static readonly IBrush DarkBrush = new ImmutableSolidColorBrush(DarkSquare);
+    private static readonly IBrush LastMoveTint = new ImmutableSolidColorBrush(Color.FromArgb(120, 255, 214, 92));
+    private static readonly IBrush SelectedTint = new ImmutableSolidColorBrush(Color.FromArgb(140, 106, 190, 255));
+    private static readonly IBrush CheckTint = new ImmutableSolidColorBrush(Color.FromArgb(150, 220, 70, 60));
+    private static readonly IBrush HoverTint = new ImmutableSolidColorBrush(Color.FromArgb(60, 255, 255, 255));
+    private static readonly IBrush TargetDot = new ImmutableSolidColorBrush(Color.FromArgb(70, 20, 20, 20));
+    private static readonly IBrush TargetRing = new ImmutableSolidColorBrush(Color.FromArgb(90, 20, 20, 20));
+    private static readonly IBrush PlayBorder = new ImmutableSolidColorBrush(Color.FromRgb(25, 25, 27));
+    private static readonly IBrush EditBorder = new ImmutableSolidColorBrush(Color.FromRgb(230, 160, 70));
 
     // Плашка с результатом: доска под ней приглушена, сама плашка почти непрозрачна.
-    private static readonly Color BannerVeil = Color.FromArgb(120, 16, 16, 18);
-    private static readonly Color BannerShadow = Color.FromArgb(70, 0, 0, 0);
-    private const int BannerPlateAlpha = 240;
+    private static readonly IBrush BannerVeil = new ImmutableSolidColorBrush(Color.FromArgb(120, 16, 16, 18));
+    private static readonly IBrush BannerShadow = new ImmutableSolidColorBrush(Color.FromArgb(70, 0, 0, 0));
+    private const byte BannerPlateAlpha = 240;
+
+    private static readonly Typeface BoldFace = new(FontFamily.Default, FontStyle.Normal, FontWeight.Bold);
 
     public BoardControl()
     {
-        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer |
-                 ControlStyles.UserPaint | ControlStyles.ResizeRedraw | ControlStyles.Selectable, true);
-        BackColor = Color.FromArgb(40, 40, 42);
-        TabStop = true;
-        MinimumSize = new Size(240, 240);
+        Focusable = true;
+        ClipToBounds = true;
     }
 
     public event EventHandler<MoveMadeEventArgs>? MoveMade;
-    public event EventHandler<PromotionEventArgs>? PromotionNeeded;
     public event EventHandler<EditSquareEventArgs>? EditSquareClicked;
     public event EventHandler<EditDragEventArgs>? EditPieceDragged;
 
@@ -96,10 +104,16 @@ public sealed class BoardControl : Control
     public event EventHandler? ResultBannerDismissed;
 
     /// <summary>
+    /// Спрашивает, в какую фигуру превратить пешку; null — превращение отменено. Диалог в Avalonia
+    /// не блокирует поток, поэтому это не событие, а асинхронный запрос. Без него пешка
+    /// превращается в ферзя.
+    /// </summary>
+    public Func<PieceColor, Task<PieceType?>>? PromotionPicker { get; set; }
+
+    /// <summary>
     /// В режиме <see cref="BoardMode.Edit"/> доска не знает правил: она лишь сообщает о щелчках
     /// и перетаскиваниях, а расстановку меняет владелец. <see cref="InteractionEnabled"/> при этом не действует.
     /// </summary>
-    [DefaultValue(BoardMode.Play)]
     public BoardMode Mode
     {
         get;
@@ -114,17 +128,13 @@ public sealed class BoardControl : Control
             // В редакторе расставляют фигуры, а не доигрывают партию: результата там нет.
             _bannerHeadline = null;
             _bannerScore = string.Empty;
-            Invalidate();
+            InvalidateVisual();
         }
     } = BoardMode.Play;
 
     /// <summary>Фигура, которую ставит щелчок в режиме редактирования. Пустая фигура — ластик.</summary>
-    [Browsable(false)]
-    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public Piece EditBrush { get; set; } = Piece.Empty;
 
-    [Browsable(false)]
-    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public Position Position
     {
         get => _position;
@@ -135,54 +145,62 @@ public sealed class BoardControl : Control
             _targets.Clear();
             _dragging = false;
             _dragFrom = Sq.None;
-            Invalidate();
+            InvalidateVisual();
         }
     }
 
-    [DefaultValue(false)]
     public bool Flipped
     {
         get => _flipped;
-        set { _flipped = value; Invalidate(); }
+        set { _flipped = value; InvalidateVisual(); }
     }
 
-    [DefaultValue(true)] public bool ShowCoordinates { get; set; } = true;
-    [DefaultValue(true)] public bool ShowLegalMoveHints { get; set; } = true;
-    [DefaultValue(true)] public bool InteractionEnabled { get; set; } = true;
+    public bool ShowCoordinates
+    {
+        get;
+        set { field = value; InvalidateVisual(); }
+    } = true;
 
-    [Browsable(false)]
-    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public bool ShowLegalMoveHints
+    {
+        get;
+        set { field = value; InvalidateVisual(); }
+    } = true;
+
+    public bool InteractionEnabled { get; set; } = true;
+
     public Move LastMove
     {
         get => _lastMove;
-        set { _lastMove = value; Invalidate(); }
+        set { _lastMove = value; InvalidateVisual(); }
     }
+
+    /// <summary>Стрелки, которые сейчас на доске.</summary>
+    internal IReadOnlyList<BoardArrow> Arrows => _arrows;
 
     public void SetArrows(IEnumerable<BoardArrow> arrows)
     {
         _arrows.Clear();
         _arrows.AddRange(arrows);
-        Invalidate();
+        InvalidateVisual();
     }
 
     public void ClearArrows()
     {
         if (_arrows.Count == 0) return;
         _arrows.Clear();
-        Invalidate();
+        InvalidateVisual();
     }
 
     private void ClearSelection()
     {
         _selected = Sq.None;
         _targets.Clear();
-        Invalidate();
+        InvalidateVisual();
     }
 
     // -------------------------------------------- Плашка с результатом партии
 
-    [Browsable(false)]
-    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public bool HasResultBanner => _bannerHeadline != null;
 
     /// <summary>
@@ -195,7 +213,7 @@ public sealed class BoardControl : Control
         _bannerHeadline = headline;
         _bannerScore = score;
         _bannerStyle = style;
-        Invalidate();
+        InvalidateVisual();
     }
 
     /// <summary>Убирает плашку молча — так её снимает сама программа.</summary>
@@ -204,7 +222,7 @@ public sealed class BoardControl : Control
         if (_bannerHeadline == null) return;
         _bannerHeadline = null;
         _bannerScore = string.Empty;
-        Invalidate();
+        InvalidateVisual();
     }
 
     /// <summary>Плашку убрал пользователь: гасим и сообщаем, чтобы её не вернули тут же обратно.</summary>
@@ -212,51 +230,44 @@ public sealed class BoardControl : Control
     {
         _bannerHeadline = null;
         _bannerScore = string.Empty;
-        Invalidate();
+        InvalidateVisual();
         ResultBannerDismissed?.Invoke(this, EventArgs.Empty);
     }
 
     // ----------------------------------------------------------- Геометрия
 
-    protected override void OnResize(EventArgs e)
-    {
-        base.OnResize(e);
-        RecalculateLayout();
-    }
-
+    /// <summary>
+    /// Поле считается в целых точках: клетки одного размера стыкуются без щелей, а попадание
+    /// мышью совпадает с тем, что нарисовано.
+    /// </summary>
     private void RecalculateLayout()
     {
-        var side = Math.Max(64, Math.Min(ClientSize.Width, ClientSize.Height));
+        int width = (int)Bounds.Width, height = (int)Bounds.Height;
+        var side = Math.Max(64, Math.Min(width, height));
         _squareSize = Math.Max(8, side / 8);
         var boardSide = _squareSize * 8;
-        _boardRect = new Rectangle(
-            (ClientSize.Width - boardSide) / 2,
-            (ClientSize.Height - boardSide) / 2,
-            boardSide, boardSide);
+        _boardRect = new Rect((width - boardSide) / 2, (height - boardSide) / 2, boardSide, boardSide);
     }
 
-    private Rectangle SquareRect(int square)
+    private Rect SquareRect(int square)
     {
         int file = Sq.File(square), rank = Sq.Rank(square);
         var col = _flipped ? 7 - file : file;
         var row = _flipped ? rank : 7 - rank;
-        return new Rectangle(
+        return new Rect(
             _boardRect.X + col * _squareSize,
             _boardRect.Y + row * _squareSize,
             _squareSize, _squareSize);
     }
 
-    private PointF SquareCenter(int square)
-    {
-        var r = SquareRect(square);
-        return new PointF(r.X + r.Width / 2f, r.Y + r.Height / 2f);
-    }
+    private Point SquareCenter(int square) => SquareRect(square).Center;
 
     private int SquareAt(Point point)
     {
-        if (!_boardRect.Contains(point)) return Sq.None;
-        var col = (point.X - _boardRect.X) / _squareSize;
-        var row = (point.Y - _boardRect.Y) / _squareSize;
+        RecalculateLayout();
+        if (!_boardRect.Contains(point) || point.X >= _boardRect.Right || point.Y >= _boardRect.Bottom) return Sq.None;
+        var col = (int)((point.X - _boardRect.X) / _squareSize);
+        var row = (int)((point.Y - _boardRect.Y) / _squareSize);
         if (col is < 0 or > 7 || row is < 0 or > 7) return Sq.None;
         var file = _flipped ? 7 - col : col;
         var rank = _flipped ? row : 7 - row;
@@ -265,22 +276,16 @@ public sealed class BoardControl : Control
 
     // ---------------------------------------------------------- Отрисовка
 
-    protected override void OnPaint(PaintEventArgs e)
+    public override void Render(DrawingContext g)
     {
-        var g = e.Graphics;
-        g.SmoothingMode = SmoothingMode.AntiAlias;
-        g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
-        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+        RecalculateLayout();
 
-        if (_boardRect.Width == 0) RecalculateLayout();
+        g.FillRectangle(Background, new Rect(Bounds.Size));
 
-        g.Clear(BackColor);
-
-        var borderColor = Mode == BoardMode.Edit ? Color.FromArgb(230, 160, 70) : Color.FromArgb(25, 25, 27);
-        using (var border = new Pen(borderColor, Mode == BoardMode.Edit ? 3 : 2))
-        {
-            g.DrawRectangle(border, _boardRect.X - 2, _boardRect.Y - 2, _boardRect.Width + 3, _boardRect.Height + 3);
-        }
+        var edit = Mode == BoardMode.Edit;
+        var borderWidth = edit ? 3 : 2;
+        g.DrawRectangle(null, new Pen(edit ? EditBorder : PlayBorder, borderWidth),
+            _boardRect.Inflate(borderWidth / 2.0 + 0.5));
 
         var checkedKing = _position.IsInCheck() ? _position.FindKing(_position.SideToMove) : Sq.None;
 
@@ -288,19 +293,16 @@ public sealed class BoardControl : Control
         {
             var rect = SquareRect(square);
             var isLight = (Sq.File(square) + Sq.Rank(square)) % 2 == 1;
-            using (var brush = new SolidBrush(isLight ? LightSquare : DarkSquare)) g.FillRectangle(brush, rect);
+            g.FillRectangle(isLight ? LightBrush : DarkBrush, rect);
 
             if (!_lastMove.IsNone && (square == _lastMove.From || square == _lastMove.To))
-                using (var brush = new SolidBrush(LastMoveTint)) g.FillRectangle(brush, rect);
+                g.FillRectangle(LastMoveTint, rect);
 
-            if (square == checkedKing)
-                using (var brush = new SolidBrush(CheckTint)) g.FillRectangle(brush, rect);
-
-            if (square == _selected)
-                using (var brush = new SolidBrush(SelectedTint)) g.FillRectangle(brush, rect);
+            if (square == checkedKing) g.FillRectangle(CheckTint, rect);
+            if (square == _selected) g.FillRectangle(SelectedTint, rect);
 
             if (square == _hover && InteractionEnabled && _hover != _selected)
-                using (var brush = new SolidBrush(HoverTint)) g.FillRectangle(brush, rect);
+                g.FillRectangle(HoverTint, rect);
         }
 
         if (ShowCoordinates) DrawCoordinates(g);
@@ -310,7 +312,7 @@ public sealed class BoardControl : Control
         {
             if (_dragging && square == _dragFrom) continue;
             var piece = _position[square];
-            if (!piece.IsEmpty) DrawPiece(g, piece, SquareRect(square));
+            if (!piece.IsEmpty) PieceRenderer.Draw(g, piece, SquareRect(square));
         }
 
         foreach (var arrow in _arrows) DrawArrow(g, arrow);
@@ -324,19 +326,22 @@ public sealed class BoardControl : Control
             var piece = _position[_dragFrom];
             if (!piece.IsEmpty)
             {
-                var rect = new Rectangle(
-                    _dragPoint.X - _squareSize / 2,
-                    _dragPoint.Y - _squareSize / 2,
+                var rect = new Rect(
+                    _dragPoint.X - _squareSize / 2.0,
+                    _dragPoint.Y - _squareSize / 2.0,
                     _squareSize, _squareSize);
-                DrawPiece(g, piece, rect);
+                PieceRenderer.Draw(g, piece, rect);
             }
         }
     }
 
-    private void DrawCoordinates(Graphics g)
+    private static FormattedText Text(string text, double pixels, IBrush brush) =>
+        new(text, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, BoldFace, pixels, brush);
+
+    private void DrawCoordinates(DrawingContext g)
     {
-        var fontSize = Math.Max(7f, _squareSize * 0.16f);
-        using var font = new Font("Segoe UI", fontSize, FontStyle.Bold);
+        var fontSize = Math.Max(9, _squareSize * 0.21);
+        var pad = Math.Max(1, _squareSize * 0.04);
 
         for (var i = 0; i < 8; i++)
         {
@@ -347,205 +352,165 @@ public sealed class BoardControl : Control
             var bottomSquare = Sq.Of(file, _flipped ? 7 : 0);
             var bottomRect = SquareRect(bottomSquare);
             var bottomLight = (Sq.File(bottomSquare) + Sq.Rank(bottomSquare)) % 2 == 1;
-            using (var brush = new SolidBrush(bottomLight ? DarkSquare : LightSquare))
-            {
-                g.DrawString(((char)('a' + file)).ToString(), font, brush,
-                    bottomRect.Right - fontSize * 1.4f, bottomRect.Bottom - fontSize * 1.6f);
-            }
+            var letter = Text(((char)('a' + file)).ToString(), fontSize, bottomLight ? DarkBrush : LightBrush);
+            g.DrawText(letter, new Point(bottomRect.Right - letter.Width - pad, bottomRect.Bottom - letter.Height - pad / 2));
 
             // Цифры на левой вертикали
             var leftSquare = Sq.Of(_flipped ? 7 : 0, rank);
             var leftRect = SquareRect(leftSquare);
             var leftLight = (Sq.File(leftSquare) + Sq.Rank(leftSquare)) % 2 == 1;
-            using (var brush = new SolidBrush(leftLight ? DarkSquare : LightSquare))
-            {
-                g.DrawString((rank + 1).ToString(), font, brush,
-                    leftRect.X + fontSize * 0.2f, leftRect.Y + fontSize * 0.2f);
-            }
+            var digit = Text((rank + 1).ToString(), fontSize, leftLight ? DarkBrush : LightBrush);
+            g.DrawText(digit, new Point(leftRect.X + pad, leftRect.Y + pad / 2));
         }
     }
 
-    private void DrawTargets(Graphics g)
+    private void DrawTargets(DrawingContext g)
     {
         if (_targets.Count == 0) return;
-        using var dot = new SolidBrush(Color.FromArgb(70, 20, 20, 20));
-        using var ring = new Pen(Color.FromArgb(90, 20, 20, 20), Math.Max(3f, _squareSize * 0.08f));
+        var ring = new Pen(TargetRing, Math.Max(3, _squareSize * 0.08));
 
         foreach (var target in _targets)
         {
             var rect = SquareRect(target);
             if (_position[target].IsEmpty && !_position.IsEnPassantMove(new Move(_selected, target)))
             {
-                var d = (int)(_squareSize * 0.28f);
-                g.FillEllipse(dot, rect.X + (rect.Width - d) / 2, rect.Y + (rect.Height - d) / 2, d, d);
+                var radius = (int)(_squareSize * 0.28) / 2.0;
+                g.DrawEllipse(TargetDot, null, rect.Center, radius, radius);
             }
             else
             {
-                var inset = (int)(_squareSize * 0.06f);
-                g.DrawEllipse(ring, rect.X + inset, rect.Y + inset,
-                    rect.Width - 2 * inset, rect.Height - 2 * inset);
+                var radius = _squareSize / 2.0 - (int)(_squareSize * 0.06);
+                g.DrawEllipse(null, ring, rect.Center, radius, radius);
             }
         }
     }
 
-    private static void DrawPiece(Graphics g, Piece piece, Rectangle rect) =>
-        PieceRenderer.Draw(g, piece, rect);
-
-    private void DrawArrow(Graphics g, BoardArrow arrow)
+    private void DrawArrow(DrawingContext g, BoardArrow arrow)
     {
         var from = SquareCenter(arrow.From);
         var to = SquareCenter(arrow.To);
 
-        var width = Math.Max(4f, _squareSize * 0.16f * arrow.Weight);
-        var head = Math.Max(10f, _squareSize * 0.34f * arrow.Weight);
+        var width = Math.Max(4, _squareSize * 0.16 * arrow.Weight);
+        var head = Math.Max(10, _squareSize * 0.34 * arrow.Weight);
 
         var dx = to.X - from.X;
         var dy = to.Y - from.Y;
-        var len = (float)Math.Sqrt(dx * dx + dy * dy);
-        if (len < 1f) return;
+        var len = Math.Sqrt(dx * dx + dy * dy);
+        if (len < 1) return;
 
-        float ux = dx / len, uy = dy / len;
-        var start = new PointF(from.X + ux * _squareSize * 0.28f, from.Y + uy * _squareSize * 0.28f);
-        var tip = new PointF(to.X - ux * _squareSize * 0.08f, to.Y - uy * _squareSize * 0.08f);
-        var baseCenter = new PointF(tip.X - ux * head, tip.Y - uy * head);
+        double ux = dx / len, uy = dy / len;
+        var start = new Point(from.X + ux * _squareSize * 0.28, from.Y + uy * _squareSize * 0.28);
+        var tip = new Point(to.X - ux * _squareSize * 0.08, to.Y - uy * _squareSize * 0.08);
+        var baseCenter = new Point(tip.X - ux * head, tip.Y - uy * head);
 
-        using var brush = new SolidBrush(arrow.Color);
-        using var pen = new Pen(arrow.Color, width) { StartCap = LineCap.Round, EndCap = LineCap.Flat };
-        g.DrawLine(pen, start, baseCenter);
+        // Стрелка — один контур: древко и наконечник полупрозрачны, и внахлёст на стыке
+        // получилось бы тёмное пятно.
+        double hs = width / 2, hw = head * 0.55;
+        var geometry = new StreamGeometry();
+        using (var path = geometry.Open())
+        {
+            path.BeginFigure(new Point(start.X - uy * hs, start.Y + ux * hs), true);
+            path.LineTo(new Point(baseCenter.X - uy * hs, baseCenter.Y + ux * hs));
+            path.LineTo(new Point(baseCenter.X - uy * hw, baseCenter.Y + ux * hw));
+            path.LineTo(tip);
+            path.LineTo(new Point(baseCenter.X + uy * hw, baseCenter.Y - ux * hw));
+            path.LineTo(new Point(baseCenter.X + uy * hs, baseCenter.Y - ux * hs));
+            path.LineTo(new Point(start.X + uy * hs, start.Y - ux * hs));
+            path.EndFigure(true);
+        }
 
-        var hw = head * 0.55f;
-        var left = new PointF(baseCenter.X - uy * hw, baseCenter.Y + ux * hw);
-        var right = new PointF(baseCenter.X + uy * hw, baseCenter.Y - ux * hw);
-        g.FillPolygon(brush, new[] { tip, left, right });
+        g.DrawGeometry(new ImmutableSolidColorBrush(arrow.Color), null, geometry);
     }
 
-    private void DrawResultBanner(Graphics g)
+    private void DrawResultBanner(DrawingContext g)
     {
         var headline = _bannerHeadline!;
         var score = _bannerScore;
 
-        // ClearType по краям крупных букв на полупрозрачной плашке даёт цветную бахрому.
-        var hint = g.TextRenderingHint;
-        g.TextRenderingHint = TextRenderingHint.AntiAlias;
+        double padX = _squareSize * 0.5, padY = _squareSize * 0.32, gap = _squareSize * 0.08;
+        var maxWidth = _boardRect.Width - _squareSize * 0.5 - 2 * padX;
 
-        using var format = new StringFormat(StringFormatFlags.NoWrap)
-        {
-            Alignment = StringAlignment.Center,
-            LineAlignment = StringAlignment.Center
-        };
+        var headlineText = FitText(headline, maxWidth, _squareSize * 0.34, new ImmutableSolidColorBrush(_bannerStyle.Text));
+        var scoreText = FitText(score, maxWidth, _squareSize * 0.52, new ImmutableSolidColorBrush(_bannerStyle.Accent));
 
-        float padX = _squareSize * 0.5f, padY = _squareSize * 0.32f, gap = _squareSize * 0.08f;
-        var maxWidth = _boardRect.Width - _squareSize * 0.5f - 2 * padX;
+        var headlineSize = new Size(headlineText.Width, headlineText.Height);
+        var scoreSize = score.Length == 0 ? default : new Size(scoreText.Width, scoreText.Height);
 
-        using var headlineFont = FitFont(g, headline, maxWidth, _squareSize * 0.34f, format);
-        using var scoreFont = FitFont(g, score, maxWidth, _squareSize * 0.52f, format);
-
-        var headlineSize = g.MeasureString(headline, headlineFont, int.MaxValue, format);
-        var scoreSize = score.Length == 0 ? SizeF.Empty : g.MeasureString(score, scoreFont, int.MaxValue, format);
-
-        var width = Math.Min(_boardRect.Width - _squareSize * 0.5f,
+        var width = Math.Min(_boardRect.Width - _squareSize * 0.5,
             Math.Max(headlineSize.Width, scoreSize.Width) + 2 * padX);
-        var height = Math.Min(_boardRect.Height - _squareSize * 0.5f,
+        var height = Math.Min(_boardRect.Height - _squareSize * 0.5,
             headlineSize.Height + (score.Length == 0 ? 0 : gap + scoreSize.Height) + 2 * padY);
 
-        var plate = new RectangleF(
-            _boardRect.X + (_boardRect.Width - width) / 2f,
-            _boardRect.Y + (_boardRect.Height - height) / 2f,
+        var plate = new Rect(
+            _boardRect.X + (_boardRect.Width - width) / 2,
+            _boardRect.Y + (_boardRect.Height - height) / 2,
             width, height);
-        var radius = Math.Clamp(_squareSize * 0.2f, 4f, Math.Min(width, height) / 2f);
+        var radius = Math.Clamp(_squareSize * 0.2, 4, Math.Min(width, height) / 2);
 
-        // Притенение — ровно по доске: со сглаживанием заливка мазнула бы и по рамке.
-        var smoothing = g.SmoothingMode;
-        g.SmoothingMode = SmoothingMode.None;
-        using (var veil = new SolidBrush(BannerVeil)) g.FillRectangle(veil, _boardRect);
-        g.SmoothingMode = smoothing;
+        // Притенение — ровно по доске: рамку оно не задевает.
+        g.FillRectangle(BannerVeil, _boardRect);
 
-        var shift = Math.Max(1f, _squareSize * 0.06f);
-        using (var shadowPath = RoundedPath(plate with { Y = plate.Y + shift }, radius))
-        using (var shadow = new SolidBrush(BannerShadow))
-            g.FillPath(shadow, shadowPath);
+        var shift = Math.Max(1, _squareSize * 0.06);
+        g.DrawRectangle(BannerShadow, null, plate.Translate(new Vector(0, shift)), radius, radius);
 
-        using (var path = RoundedPath(plate, radius))
-        {
-            using (var fill = new SolidBrush(Color.FromArgb(BannerPlateAlpha, _bannerStyle.Plate)))
-                g.FillPath(fill, path);
-            using (var pen = new Pen(_bannerStyle.Accent, Math.Max(2f, _squareSize * 0.04f)))
-                g.DrawPath(pen, path);
-        }
+        var plateColor = Color.FromArgb(BannerPlateAlpha, _bannerStyle.Plate.R, _bannerStyle.Plate.G, _bannerStyle.Plate.B);
+        g.DrawRectangle(new ImmutableSolidColorBrush(plateColor),
+            new Pen(new ImmutableSolidColorBrush(_bannerStyle.Accent), Math.Max(2, _squareSize * 0.04)),
+            plate, radius, radius);
 
-        var textWidth = plate.Width - 2 * padX;
-        var headlineRect = new RectangleF(plate.X + padX, plate.Y + padY, textWidth, headlineSize.Height);
-        using (var brush = new SolidBrush(_bannerStyle.Text))
-            g.DrawString(headline, headlineFont, brush, headlineRect, format);
+        g.DrawText(headlineText, new Point(plate.X + (plate.Width - headlineSize.Width) / 2, plate.Y + padY));
 
         if (score.Length > 0)
         {
-            var scoreRect = new RectangleF(plate.X + padX, headlineRect.Bottom + gap, textWidth, scoreSize.Height);
-            using var brush = new SolidBrush(_bannerStyle.Accent);
-            g.DrawString(score, scoreFont, brush, scoreRect, format);
+            g.DrawText(scoreText, new Point(
+                plate.X + (plate.Width - scoreSize.Width) / 2,
+                plate.Y + padY + headlineSize.Height + gap));
         }
-
-        g.TextRenderingHint = hint;
-    }
-
-    /// <summary>Прямоугольник со скруглёнными углами.</summary>
-    private static GraphicsPath RoundedPath(RectangleF r, float radius)
-    {
-        var d = radius * 2;
-        var path = new GraphicsPath();
-        path.AddArc(r.X, r.Y, d, d, 180, 90);
-        path.AddArc(r.Right - d, r.Y, d, d, 270, 90);
-        path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
-        path.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
-        path.CloseFigure();
-        return path;
     }
 
     /// <summary>
-    /// Шрифт, при котором строка укладывается в заданную ширину. Кегль задаётся в пикселях:
-    /// плашка обязана остаться внутри доски при любом масштабе экрана.
+    /// Надпись такого кегля, при котором строка укладывается в заданную ширину: плашка обязана
+    /// остаться внутри доски при любом размере окна.
     /// </summary>
-    private static Font FitFont(Graphics g, string text, float maxWidth, float pixels, StringFormat format)
+    private static FormattedText FitText(string text, double maxWidth, double pixels, IBrush brush)
     {
-        const float minPixels = 8f;
+        const double minPixels = 8;
         var size = Math.Max(minPixels, pixels);
         while (size > minPixels)
         {
-            var font = new Font("Segoe UI", size, FontStyle.Bold, GraphicsUnit.Pixel);
-            if (text.Length == 0 || g.MeasureString(text, font, int.MaxValue, format).Width <= maxWidth) return font;
-            font.Dispose();
-            size = Math.Max(minPixels, size - Math.Max(1f, size * 0.08f));
+            var candidate = Text(text, size, brush);
+            if (text.Length == 0 || candidate.Width <= maxWidth) return candidate;
+            size = Math.Max(minPixels, size - Math.Max(1, size * 0.08));
         }
-        return new Font("Segoe UI", minPixels, FontStyle.Bold, GraphicsUnit.Pixel);
+        return Text(text, minPixels, brush);
     }
 
     // --------------------------------------------------------------- Мышь
 
-    protected override void OnMouseDown(MouseEventArgs e)
+    protected internal override void MouseDown(Point at, MouseButton button)
     {
-        base.OnMouseDown(e);
         Focus();
 
         // Плашка закрывает середину доски, поэтому её убирает любой щелчок —
         // при этом сам щелчок работает как обычно и не пропадает.
         if (_bannerHeadline != null) DismissResultBanner();
 
-        var square = SquareAt(e.Location);
+        var square = SquareAt(at);
         if (square == Sq.None) return;
 
         if (Mode == BoardMode.Edit)
         {
-            HandleEditMouseDown(square, e);
+            HandleEditMouseDown(square, at, button);
             return;
         }
 
-        if (e.Button == MouseButtons.Right)
+        if (button == MouseButton.Right)
         {
             ClearSelection();
             return;
         }
 
-        if (e.Button != MouseButtons.Left || !InteractionEnabled) return;
+        if (button != MouseButton.Left || !InteractionEnabled || _choosingPromotion) return;
 
         if (_selected != Sq.None && _targets.Contains(square))
         {
@@ -558,7 +523,7 @@ public sealed class BoardControl : Control
         {
             _selected = square;
             _dragFrom = square;
-            _dragPoint = e.Location;
+            _dragPoint = at;
             _dragging = false;
             UpdateTargets(square);
         }
@@ -566,109 +531,104 @@ public sealed class BoardControl : Control
         {
             ClearSelection();
         }
-        Invalidate();
+        InvalidateVisual();
     }
 
-    protected override void OnMouseMove(MouseEventArgs e)
+    protected internal override void MouseMove(Point at, MouseButton held)
     {
-        base.OnMouseMove(e);
-
-        var square = SquareAt(e.Location);
+        var square = SquareAt(at);
         if (square != _hover)
         {
             _hover = square;
-            Invalidate();
+            InvalidateVisual();
         }
 
         if (Mode == BoardMode.Edit)
         {
-            HandleEditMouseMove(e);
+            HandleEditMouseMove(at, held);
             return;
         }
 
-        if (e.Button == MouseButtons.Left && _dragFrom != Sq.None && InteractionEnabled)
+        if (held == MouseButton.Left && _dragFrom != Sq.None && InteractionEnabled && !_choosingPromotion)
         {
-            _dragPoint = e.Location;
+            _dragPoint = at;
             _dragging = true;
-            Cursor = Cursors.Hand;
-            Invalidate();
+            ShowHandCursor(true);
+            InvalidateVisual();
         }
     }
 
-    protected override void OnMouseUp(MouseEventArgs e)
+    protected internal override void MouseUp(Point at, MouseButton button)
     {
-        base.OnMouseUp(e);
-        Cursor = Cursors.Default;
+        ShowHandCursor(false);
 
         if (Mode == BoardMode.Edit)
         {
-            HandleEditMouseUp(e);
+            HandleEditMouseUp(at, button);
             return;
         }
 
-        if (e.Button != MouseButtons.Left || _dragFrom == Sq.None) return;
+        if (button != MouseButton.Left || _dragFrom == Sq.None || _choosingPromotion) return;
 
         if (_dragging)
         {
-            var target = SquareAt(e.Location);
+            var target = SquareAt(at);
             _dragging = false;
             if (target != Sq.None && target != _dragFrom && _targets.Contains(target))
             {
                 TryMove(_dragFrom, target);
                 return;
             }
-            Invalidate();
+            InvalidateVisual();
         }
 
         _dragFrom = Sq.None;
     }
 
-    protected override void OnMouseLeave(EventArgs e)
+    protected internal override void MouseLeave()
     {
-        base.OnMouseLeave(e);
         _hover = Sq.None;
-        Invalidate();
+        InvalidateVisual();
     }
 
     // ------------------------------------------------- Мышь в режиме редактора
 
-    private void HandleEditMouseDown(int square, MouseEventArgs e)
+    private void HandleEditMouseDown(int square, Point at, MouseButton button)
     {
-        if (e.Button == MouseButtons.Right)
+        if (button == MouseButton.Right)
         {
-            EditSquareClicked?.Invoke(this, new EditSquareEventArgs(square, MouseButtons.Right));
+            EditSquareClicked?.Invoke(this, new EditSquareEventArgs(square, MouseButton.Right));
             return;
         }
 
-        if (e.Button != MouseButtons.Left) return;
+        if (button != MouseButton.Left) return;
 
         _dragFrom = square;
-        _dragOrigin = e.Location;
-        _dragPoint = e.Location;
+        _dragOrigin = at;
+        _dragPoint = at;
         _dragging = false;
     }
 
-    private void HandleEditMouseMove(MouseEventArgs e)
+    private void HandleEditMouseMove(Point at, MouseButton held)
     {
-        if (e.Button != MouseButtons.Left || _dragFrom == Sq.None) return;
+        if (held != MouseButton.Left || _dragFrom == Sq.None) return;
         if (_position[_dragFrom].IsEmpty) return;
 
         // Порог, чтобы дрожание мыши не превращало щелчок в перетаскивание.
-        var drag = SystemInformation.DragSize;
         if (!_dragging &&
-            Math.Abs(e.X - _dragOrigin.X) < drag.Width &&
-            Math.Abs(e.Y - _dragOrigin.Y) < drag.Height)
+            Math.Abs(at.X - _dragOrigin.X) < DragThreshold &&
+            Math.Abs(at.Y - _dragOrigin.Y) < DragThreshold)
             return;
 
-        _dragPoint = e.Location;
+        _dragPoint = at;
         _dragging = true;
-        Cursor = Cursors.Hand;
-        Invalidate();
+        ShowHandCursor(true);
+        InvalidateVisual();
     }
 
-    private void HandleEditMouseUp(MouseEventArgs e)
+    private void HandleEditMouseUp(Point at, MouseButton button)
     {
-        if (e.Button != MouseButtons.Left || _dragFrom == Sq.None) return;
+        if (button != MouseButton.Left || _dragFrom == Sq.None) return;
 
         var from = _dragFrom;
         var dragged = _dragging;
@@ -677,13 +637,13 @@ public sealed class BoardControl : Control
 
         if (dragged)
         {
-            var target = SquareAt(e.Location);
-            Invalidate();
+            var target = SquareAt(at);
+            InvalidateVisual();
             if (target != from) EditPieceDragged?.Invoke(this, new EditDragEventArgs(from, target));
             return;
         }
 
-        EditSquareClicked?.Invoke(this, new EditSquareEventArgs(from, MouseButtons.Left));
+        EditSquareClicked?.Invoke(this, new EditSquareEventArgs(from, MouseButton.Left));
     }
 
     private void UpdateTargets(int from)
@@ -695,32 +655,45 @@ public sealed class BoardControl : Control
         }
     }
 
-    private void TryMove(int from, int to)
+    /// <summary>
+    /// Делает ход. Перед превращением спрашивает фигуру и ждёт ответа: за это время позицию
+    /// могут сменить (ход движка, навигация) — тогда ход молча отменяется.
+    /// </summary>
+    private async void TryMove(int from, int to)
     {
+        var position = _position;
         var promotion = PieceType.None;
-        if (_position.IsPromotionMove(from, to))
+
+        if (position.IsPromotionMove(from, to))
         {
-            var args = new PromotionEventArgs(_position.SideToMove);
-            PromotionNeeded?.Invoke(this, args);
-            if (args.Cancelled)
+            PieceType? picked = PieceType.Queen;
+            if (PromotionPicker is { } picker)
+            {
+                _choosingPromotion = true;
+                try
+                {
+                    picked = await picker(position.SideToMove);
+                }
+                finally
+                {
+                    _choosingPromotion = false;
+                }
+
+                if (!ReferenceEquals(position, _position)) return;
+            }
+
+            if (picked is null)
             {
                 ClearSelection();
                 _dragFrom = Sq.None;
                 return;
             }
-            promotion = args.Selected;
+            promotion = picked.Value;
         }
 
-        if (_position.TryFindMove(from, to, promotion, out var move))
-        {
-            ClearSelection();
-            _dragFrom = Sq.None;
+        ClearSelection();
+        _dragFrom = Sq.None;
+        if (position.TryFindMove(from, to, promotion, out var move))
             MoveMade?.Invoke(this, new MoveMadeEventArgs(move));
-        }
-        else
-        {
-            ClearSelection();
-            _dragFrom = Sq.None;
-        }
     }
 }

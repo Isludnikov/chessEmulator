@@ -1,8 +1,11 @@
 using ChessEmulator.App;
 using ChessEmulator.Chess;
 using ChessEmulator.UI;
+using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Media;
 using Xunit;
-using static ChessEmulator.UiTests.MainFormHarness;
+using static ChessEmulator.UiTests.MainWindowHarness;
 
 namespace ChessEmulator.UiTests;
 
@@ -10,115 +13,115 @@ namespace ChessEmulator.UiTests;
 /// Главное окно: работа с партией — горячие клавиши, кнопки под записью ходов, комментарий,
 /// редактор позиции. Окно не показывается и движок не запущен.
 /// </summary>
-public class MainFormGameTests
+public class MainWindowGameTests
 {
     private const string HintsOffText = "Подсказки движка выключены (H включает).";
 
-    [WinFormsFact(DisplayName = "Главное окно: стрелки, Home и End листают партию")]
-    public void КлавишиЛистаютПартию()
+    [Fact(DisplayName = "Главное окно: стрелки, Home и End листают партию")]
+    public Task КлавишиЛистаютПартию() => Ui.Run(() =>
     {
         WithSettingsFile(() =>
         {
-            using var form = new MainForm();
+            var form = new MainWindow();
             var game = Play(form, "e2e4", "e7e5", "g1f3");
             var fenBox = Field<TextBox>(form, "_fenBox");
 
-            Assert.True(Key(form, Keys.Left), "стрелка обработана окном");
+            Assert.True(Hit(form, Key.Left), "стрелка обработана окном");
             Assert.Equal("e5", game.Current.San);  // стрелка влево — на ход назад
             Assert.Equal(game.CurrentPosition.ToFen(), fenBox.Text);  // и окно показывает эту позицию
 
-            Key(form, Keys.Home);
+            Hit(form, Key.Home);
             Assert.True(game.Current.IsRoot, "Home — в начало партии");
             Assert.Equal(Position.StartFen, fenBox.Text);
 
-            Key(form, Keys.Right);
+            Hit(form, Key.Right);
             Assert.Equal("e4", game.Current.San);  // стрелка вправо — на ход вперёд
 
-            Key(form, Keys.End);
+            Hit(form, Key.End);
             Assert.Equal("Nf3", game.Current.San);  // End — в конец партии
 
             // На краях партии клавиши остаются на месте.
-            Key(form, Keys.Right);
+            Hit(form, Key.Right);
             Assert.Equal("Nf3", game.Current.San);
-            Key(form, Keys.Home);
-            Key(form, Keys.Left);
+            Hit(form, Key.Home);
+            Hit(form, Key.Left);
             Assert.True(game.Current.IsRoot, "левее начала идти некуда");
         });
-    }
+    });
 
-    [WinFormsFact(DisplayName = "Главное окно: Delete удаляет ход вместе с продолжением")]
-    public void DeleteУдаляетХод()
+    [Fact(DisplayName = "Главное окно: Delete удаляет ход вместе с продолжением")]
+    public Task DeleteУдаляетХод() => Ui.Run(() =>
     {
         WithSettingsFile(() =>
         {
-            using var form = new MainForm();
+            var form = new MainWindow();
             var game = Play(form, "e2e4", "e7e5", "g1f3");
 
-            Key(form, Keys.Left);  // стоим на e5
-            Assert.True(Key(form, Keys.Delete), "Delete обработан окном");
+            Hit(form, Key.Left);  // стоим на e5
+            Assert.True(Hit(form, Key.Delete), "Delete обработан окном");
             Assert.Equal("e4", game.Current.San);  // текущим стал предыдущий ход
             Assert.Single(game.MainLine());  // e5 ушёл вместе с Nf3
 
-            Key(form, Keys.Home);
-            Key(form, Keys.Delete);
+            Hit(form, Key.Home);
+            Hit(form, Key.Delete);
             Assert.Single(game.MainLine());  // в начале партии удалять нечего
         });
-    }
+    });
 
-    [WinFormsFact(DisplayName = "Главное окно: F переворачивает доску и запоминает это")]
-    public void FПереворачиваетДоску()
+    [Fact(DisplayName = "Главное окно: F переворачивает доску и запоминает это")]
+    public Task FПереворачиваетДоску() => Ui.Run(() =>
     {
         WithSettingsFile(() =>
         {
-            using var form = new MainForm();
+            var form = new MainWindow();
             var board = Field<BoardControl>(form, "_board");
             Assert.False(board.Flipped, "сначала доска стоит белыми вниз");
 
-            Assert.True(Key(form, Keys.F), "F обработана окном");
+            Assert.True(Hit(form, Key.F), "F обработана окном");
             Assert.True(board.Flipped, "доска перевёрнута");
             Assert.True(AppSettings.Load().BoardFlipped, "и это записано в настройки");
 
-            Key(form, Keys.F);
+            Hit(form, Key.F);
             Assert.False(board.Flipped, "вторая F возвращает доску");
             Assert.False(AppSettings.Load().BoardFlipped, "настройка вернулась следом");
         });
-    }
+    });
 
-    [WinFormsFact(DisplayName = "Главное окно: пробел переключает анализ, H — подсказки движка")]
-    public void ПереключателиАнализаИПодсказок()
+    [Fact(DisplayName = "Главное окно: пробел переключает анализ, H — подсказки движка")]
+    public Task ПереключателиАнализаИПодсказок() => Ui.Run(() =>
     {
         WithSettingsFile(() =>
         {
-            using var form = new MainForm();
-            var advice = Field<RichTextBox>(form, "_adviceBox");
-            var status = Field<ToolStripStatusLabel>(form, "_searchStatus");
+            var form = new MainWindow();
+            var advice = Field<TextBlock>(form, "_adviceBox");
+            var status = Field<TextBlock>(form, "_searchStatus");
 
-            Assert.True(Key(form, Keys.Space), "пробел обработан окном");
+            Assert.True(Hit(form, Key.Space), "пробел обработан окном");
             Assert.False(AppSettings.Load().AutoAnalyze, "пробел выключил постоянный анализ");
-            Key(form, Keys.Space);
+            Hit(form, Key.Space);
             Assert.True(AppSettings.Load().AutoAnalyze, "и включил обратно");
 
-            Assert.True(Key(form, Keys.H), "H обработана окном");
+            Assert.True(Hit(form, Key.H), "H обработана окном");
             Assert.False(AppSettings.Load().ShowEngineHints, "H выключила подсказки");
             Assert.Equal(HintsOffText, advice.Text);  // панель советов объясняет, почему она пуста
 
             // Без подсказок анализ стоит: пробел не молчит, а объясняет почему.
-            Key(form, Keys.Space);
+            Hit(form, Key.Space);
             Assert.True(AppSettings.Load().AutoAnalyze, "настройка анализа не тронута");
             Assert.Equal(HintsOffText, status.Text);
 
-            Key(form, Keys.H);
+            Hit(form, Key.H);
             Assert.True(AppSettings.Load().ShowEngineHints, "вторая H вернула подсказки");
             Assert.NotEqual(HintsOffText, advice.Text);
         });
-    }
+    });
 
-    [WinFormsFact(DisplayName = "Главное окно: в редакторе позиции действуют только Esc и F")]
-    public void КлавишиВРедакторе()
+    [Fact(DisplayName = "Главное окно: в редакторе позиции действуют только Esc и F")]
+    public Task КлавишиВРедакторе() => Ui.Run(() =>
     {
         WithSettingsFile(() =>
         {
-            using var form = new MainForm();
+            var form = new MainWindow();
             var game = Play(form, "e2e4", "e7e5");
             var board = Field<BoardControl>(form, "_board");
 
@@ -126,32 +129,32 @@ public class MainFormGameTests
             Assert.Equal(BoardMode.Edit, board.Mode);
 
             // Партию из-под редактора не листают и не правят.
-            Key(form, Keys.Left);
+            Hit(form, Key.Left);
             Assert.Equal("e5", game.Current.San);
-            Key(form, Keys.Delete);
+            Hit(form, Key.Delete);
             Assert.Equal(2, game.MainLine().Count);
 
-            Assert.True(Key(form, Keys.F), "F работает и в редакторе");
+            Assert.True(Hit(form, Key.F), "F работает и в редакторе");
             Assert.True(board.Flipped, "доска перевёрнута");
 
-            Assert.True(Key(form, Keys.Escape), "Esc обработан окном");
+            Assert.True(Hit(form, Key.Escape), "Esc обработан окном");
             Assert.Equal(BoardMode.Play, board.Mode);  // Esc выходит из редактора
             Assert.Equal("e5", game.Current.San);  // партия осталась прежней
             Assert.Equal(game.CurrentPosition.ToFen(), board.Position.ToFen());  // и снова видна на доске
 
-            Key(form, Keys.Left);
+            Hit(form, Key.Left);
             Assert.Equal("e4", game.Current.San);  // после выхода клавиши снова листают партию
         });
-    }
+    });
 
-    [WinFormsFact(DisplayName = "Главное окно: позиция из редактора начинает новую партию")]
-    public void ПозицияИзРедактора()
+    [Fact(DisplayName = "Главное окно: позиция из редактора начинает новую партию")]
+    public Task ПозицияИзРедактора() => Ui.Run(() =>
     {
         WithSettingsFile(() =>
         {
             const string fen = "4k3/8/8/8/8/8/8/4K2R w K - 0 1";
 
-            using var form = new MainForm();
+            var form = new MainWindow();
             var board = Field<BoardControl>(form, "_board");
             var editor = Field<PositionEditorPanel>(form, "_editorPanel");
             EnterEditor(form);
@@ -168,16 +171,16 @@ public class MainFormGameTests
             Assert.True(game.Current.IsRoot, "ходов в новой партии ещё нет");
             Assert.Equal(fen, board.Position.ToFen());
         });
-    }
+    });
 
-    [WinFormsFact(DisplayName = "Главное окно: партию, которую не примет движок, играют вручную")]
-    public void ПозицияБезДвижка()
+    [Fact(DisplayName = "Главное окно: партию, которую не примет движок, играют вручную")]
+    public Task ПозицияБезДвижка() => Ui.Run(() =>
     {
         WithSettingsFile(() =>
         {
             const string fen = "rnbqkbnr/pppppppp/PPPPPPPP/PPPPPPPP/PPPPPPPP/PPPPPPPP/3PPP2/4K3 w kq - 0 1";
 
-            using var form = new MainForm();
+            var form = new MainWindow();
             Assert.Null(Call(form, "get_EngineLimit"));  // обычную партию движок принимает
 
             var editor = Field<PositionEditorPanel>(form, "_editorPanel");
@@ -187,20 +190,20 @@ public class MainFormGameTests
 
             Assert.Equal(fen, GameOf(form).StartFen);  // партия начата с этой позиции
             Assert.Contains("52 фигур", (string?)Call(form, "get_EngineLimit"));  // и движку она не по силам
-            Assert.False(Field<Button>(form, "_hintButton").Enabled, "подсказка недоступна");
-            Assert.False(Field<Button>(form, "_playBestButton").Enabled, "лучший ход недоступен");
+            Assert.False(Field<Button>(form, "_hintButton").IsEnabled, "подсказка недоступна");
+            Assert.False(Field<Button>(form, "_playBestButton").IsEnabled, "лучший ход недоступен");
 
             var game = Play(form, "e1d1", "b8a6");
             Assert.Equal("Nxa6", game.Current.San);  // за обе стороны ходят вручную
         });
-    }
+    });
 
-    [WinFormsFact(DisplayName = "Главное окно: кнопки под записью партии")]
-    public void КнопкиНавигации()
+    [Fact(DisplayName = "Главное окно: кнопки под записью партии")]
+    public Task КнопкиНавигации() => Ui.Run(() =>
     {
         WithSettingsFile(() =>
         {
-            using var form = new MainForm();
+            var form = new MainWindow();
             var game = Play(form, "e2e4", "e7e5");
 
             Press(form, "|<");
@@ -225,14 +228,14 @@ public class MainFormGameTests
             Press(form, "Флип");
             Assert.True(Field<BoardControl>(form, "_board").Flipped, "«Флип» переворачивает доску");
         });
-    }
+    });
 
-    [WinFormsFact(DisplayName = "Главное окно: комментарий записывается в текущий ход")]
-    public void Комментарий()
+    [Fact(DisplayName = "Главное окно: комментарий записывается в текущий ход")]
+    public Task Комментарий() => Ui.Run(() =>
     {
         WithSettingsFile(() =>
         {
-            using var form = new MainForm();
+            var form = new MainWindow();
             var game = GameOf(form);
             var comment = Field<TextBox>(form, "_commentBox");
 
@@ -253,18 +256,18 @@ public class MainFormGameTests
             Assert.Equal(string.Empty, comment.Text);
             Assert.Null(game.Current.Comment);
 
-            Key(form, Keys.Left);
+            Hit(form, Key.Left);
             Assert.Equal("первый", comment.Text);
             Assert.Equal("первый", game.Current.Comment);
         });
-    }
+    });
 
-    [WinFormsFact(DisplayName = "Главное окно: имя файла партии собирается из имён игроков")]
-    public void ИмяФайла()
+    [Fact(DisplayName = "Главное окно: имя файла партии собирается из имён игроков")]
+    public Task ИмяФайла() => Ui.Run(() =>
     {
         WithSettingsFile(() =>
         {
-            using var form = new MainForm();
+            var form = new MainWindow();
             var game = GameOf(form);
 
             game.Headers["White"] = "Иванов";
@@ -282,5 +285,5 @@ public class MainFormGameTests
             Assert.StartsWith("Белые-A_B_C-", name);
             Assert.Equal(-1, name.IndexOfAny(Path.GetInvalidFileNameChars()));
         });
-    }
+    });
 }

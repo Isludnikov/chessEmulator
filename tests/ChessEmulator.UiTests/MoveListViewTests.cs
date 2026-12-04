@@ -1,4 +1,7 @@
 using ChessEmulator.Chess;
+using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Media;
 using Xunit;
 using ChessEmulator.UI;
 
@@ -15,39 +18,39 @@ public class MoveListViewTests
         return game;
     }
 
-    [WinFormsFact(DisplayName = "Запись партии: раскладка")]
-    public void Layout()
+    [Fact(DisplayName = "Запись партии: раскладка")]
+    public Task Layout() => Ui.Run(() =>
     {
-        using var view = new MoveListView { ClientSize = new Size(320, 400) };
-        var background = Color.FromArgb(32, 32, 34);
+        var view = UiHarness.Sized(new MoveListView(), 320, 400);
+        var background = MoveListView.BackColor;
 
-        using var blank = UiHarness.Render(view);
+        var blank = UiHarness.Render(view);
         Assert.True(UiHarness.InkFraction(blank, background) > 0.001, "без партии видна подсказка");
-        Assert.Equal(0, view.AutoScrollMinSize.Height);  // без партии прокручивать нечего
+        Assert.Equal(0, view.ContentHeight);  // без партии прокручивать нечего
 
         view.Game = SampleGame();
-        using var withGame = UiHarness.Render(view);
+        var withGame = UiHarness.Render(view);
         Assert.True(UiHarness.Difference(blank, withGame) > 500, "ходы нарисованы");
         Assert.True(UiHarness.InkFraction(withGame, background) > UiHarness.InkFraction(blank, background), "текста стало больше");
-        Assert.True(view.AutoScrollMinSize.Height > 0, "список прокручивается по содержимому");
+        Assert.True(view.ContentHeight > 0, "список прокручивается по содержимому");
 
         // Комментарий и знак добавляют текст
         var annotated = SampleGame();
         annotated.MainLine()[0].Glyph = "!";
         annotated.MainLine()[1].Comment = "симметричный ответ";
-        using var annotatedView = new MoveListView { ClientSize = new Size(320, 400), Game = annotated };
-        using var annotatedImage = UiHarness.Render(annotatedView);
+        var annotatedView = UiHarness.Sized(new MoveListView { Game = annotated }, 320, 400);
+        var annotatedImage = UiHarness.Render(annotatedView);
         Assert.True(UiHarness.InkFraction(annotatedImage, background) >
             UiHarness.InkFraction(withGame, background), "комментарий и знак попали в запись");
 
         // Оценки движка можно скрыть
         var evaluated = SampleGame();
         foreach (var node in evaluated.MainLine()) node.EvalCp = 25;
-        using var withEval = new MoveListView { ClientSize = new Size(320, 400), Game = evaluated };
-        using var evalImage = UiHarness.Render(withEval);
+        var withEval = UiHarness.Sized(new MoveListView { Game = evaluated }, 320, 400);
+        var evalImage = UiHarness.Render(withEval);
         withEval.ShowEvaluations = false;
         withEval.Reload();
-        using var withoutEval = UiHarness.Render(withEval);
+        var withoutEval = UiHarness.Render(withEval);
         Assert.True(UiHarness.Difference(evalImage, withoutEval) > 200, "оценки видны");
         Assert.True(UiHarness.InkFraction(withoutEval, background) < UiHarness.InkFraction(evalImage, background), "без оценок текста меньше");
 
@@ -57,8 +60,8 @@ public class MoveListViewTests
         // оценка мата рисуется
         Assert.Null(Record.Exception(() =>
         {
-            using var view2 = new MoveListView { ClientSize = new Size(320, 400), Game = mated };
-            UiHarness.Render(view2).Dispose();
+            var view2 = UiHarness.Sized(new MoveListView { Game = mated }, 320, 400);
+            UiHarness.Render(view2);
         }));
 
         // Варианты рисуются в скобках и с отступом
@@ -66,9 +69,9 @@ public class MoveListViewTests
         withVariation.GoTo(withVariation.Root.MainChild!);
         withVariation.TryAddSan("c5", out _);
         withVariation.TryAddSan("Nf3", out _);
-        using var variationView = new MoveListView { ClientSize = new Size(320, 400), Game = withVariation };
-        using var variationImage = UiHarness.Render(variationView);
-        Assert.True(variationView.AutoScrollMinSize.Height > view.AutoScrollMinSize.Height, "вариант занимает больше места");
+        var variationView = UiHarness.Sized(new MoveListView { Game = withVariation }, 320, 400);
+        var variationImage = UiHarness.Render(variationView);
+        Assert.True(variationView.ContentHeight > view.ContentHeight, "вариант занимает больше места");
         Assert.True(UiHarness.InkFraction(variationImage, background) > 0.01, "вариант виден");
 
         // ReSharper disable once AccessToDisposedClosure
@@ -76,19 +79,19 @@ public class MoveListViewTests
         // узкая панель раскладывается
         Assert.Null(Record.Exception(() =>
         {
-            using var narrow = new MoveListView { ClientSize = new Size(60, 200), Game = SampleGame() };
-            UiHarness.Render(narrow).Dispose();
+            var narrow = UiHarness.Sized(new MoveListView { Game = SampleGame() }, 60, 200);
+            UiHarness.Render(narrow);
         }));
         // партия без ходов раскладывается
         Assert.Null(Record.Exception(() =>
         {
-            using var fresh = new MoveListView { ClientSize = new Size(320, 200), Game = new Game() };
-            UiHarness.Render(fresh).Dispose();
+            var fresh = UiHarness.Sized(new MoveListView { Game = new Game() }, 320, 200);
+            UiHarness.Render(fresh);
         }));
-    }
+    });
 
-    [WinFormsFact(DisplayName = "Запись партии: раскладка готова сразу после Reload")]
-    public void LayoutReadyAfterReload()
+    [Fact(DisplayName = "Запись партии: раскладка готова сразу после Reload")]
+    public Task LayoutReadyAfterReload() => Ui.Run(() =>
     {
         // Кони ходят туда-обратно: так партию можно удлинять сколько угодно.
         var game = new Game();
@@ -100,9 +103,9 @@ public class MoveListViewTests
         }
 
         Shuffle(1);
-        using var view = new MoveListView { ClientSize = new Size(320, 120), Game = game };
-        UiHarness.Render(view).Dispose();               // первая отрисовка строит раскладку
-        var before = view.AutoScrollMinSize.Height;
+        var view = UiHarness.Sized(new MoveListView { Game = game }, 320, 120);
+        UiHarness.Render(view);               // первая отрисовка строит раскладку
+        var before = view.ContentHeight;
 
         Shuffle(20);
         view.Reload();
@@ -110,16 +113,16 @@ public class MoveListViewTests
 
         // Раскладка строилась только при отрисовке, поэтому сразу после Reload список ещё
         // не знал о новых ходах — и прокрутка к последнему ходу молча не срабатывала.
-        Assert.True(view.AutoScrollMinSize.Height > before,
-            $"раскладка учла новые ходы, не дожидаясь отрисовки: было {before}, стало {view.AutoScrollMinSize.Height}");
-    }
+        Assert.True(view.ContentHeight > before,
+            $"раскладка учла новые ходы, не дожидаясь отрисовки: было {before}, стало {view.ContentHeight}");
+    });
 
-    [WinFormsFact(DisplayName = "Запись партии: правая кнопка не выбирает ход")]
-    public void RightClickDoesNotSelect()
+    [Fact(DisplayName = "Запись партии: правая кнопка не выбирает ход")]
+    public Task RightClickDoesNotSelect() => Ui.Run(() =>
     {
         var game = SampleGame();
-        using var view = new MoveListView { ClientSize = new Size(320, 400), Game = game };
-        UiHarness.Render(view).Dispose();
+        var view = UiHarness.Sized(new MoveListView { Game = game }, 320, 400);
+        UiHarness.Render(view);
 
         MoveNode? selected = null;
         view.NodeSelected += (_, node) => selected = node;
@@ -130,20 +133,20 @@ public class MoveListViewTests
         Assert.NotNull(selected);  // левая кнопка выбирает ход
 
         selected = null;
-        UiHarness.MouseDown(view, point, MouseButtons.Right);
+        UiHarness.MouseDown(view, point, MouseButton.Right);
         Assert.Null(selected);  // правая — не выбирает
-    }
+    });
 
-    [WinFormsFact(DisplayName = "Запись партии: выбор хода мышью")]
-    public void Selection()
+    [Fact(DisplayName = "Запись партии: выбор хода мышью")]
+    public Task Selection() => Ui.Run(() =>
     {
         var game = SampleGame();
-        using var view = new MoveListView { ClientSize = new Size(320, 400), Game = game };
+        var view = UiHarness.Sized(new MoveListView { Game = game }, 320, 400);
         var selected = new List<MoveNode>();
         view.NodeSelected += (_, node) => selected.Add(node);
 
         // Раскладка считается при отрисовке
-        UiHarness.Render(view).Dispose();
+        UiHarness.Render(view);
 
         // Проходим первую строку слева направо и собираем ходы, по которым попали
         var hits = new List<string>();
@@ -172,36 +175,36 @@ public class MoveListViewTests
         // щелчок без партии не падает
         Assert.Null(Record.Exception(() =>
         {
-            using var emptyView = new MoveListView { ClientSize = new Size(320, 200) };
-            UiHarness.Render(emptyView).Dispose();
+            var emptyView = UiHarness.Sized(new MoveListView(), 320, 200);
+            UiHarness.Render(emptyView);
             UiHarness.MouseDown(emptyView, new Point(20, 20));
         }));
-    }
+    });
 
-    [WinFormsFact(DisplayName = "Запись партии: ход под курсором подсвечен")]
-    public void Hover()
+    [Fact(DisplayName = "Запись партии: ход под курсором подсвечен")]
+    public Task Hover() => Ui.Run(() =>
     {
         var game = SampleGame();
-        using var view = new MoveListView { ClientSize = new Size(320, 400), Game = game };
+        var view = UiHarness.Sized(new MoveListView { Game = game }, 320, 400);
         Assert.Same(game, view.Game);
-        using var plain = UiHarness.Render(view);
+        var plain = UiHarness.Render(view);
 
         // В этой точке стоит первый ход партии (см. RightClickDoesNotSelect), а текущий — последний.
         var point = new Point(30, 12);
-        UiHarness.MouseMove(view, point, MouseButtons.None);
-        using var hovered = UiHarness.Render(view);
+        UiHarness.MouseMove(view, point, MouseButton.None);
+        var hovered = UiHarness.Render(view);
         Assert.True(UiHarness.Difference(plain, hovered) > 50, "ход под курсором подсвечен");
 
         UiHarness.MouseLeave(view);
-        using var left = UiHarness.Render(view);
+        var left = UiHarness.Render(view);
         Assert.Equal(0, UiHarness.Difference(plain, left));  // курсор ушёл — подсветка погасла
 
         // Текущий ход выделен и без курсора: наведение его не перекрашивает.
         game.GoTo(game.MainLine()[0]);
         view.Reload();
-        using var current = UiHarness.Render(view);
-        UiHarness.MouseMove(view, point, MouseButtons.None);
-        using var hoveredCurrent = UiHarness.Render(view);
+        var current = UiHarness.Render(view);
+        UiHarness.MouseMove(view, point, MouseButton.None);
+        var hoveredCurrent = UiHarness.Render(view);
         Assert.Equal(0, UiHarness.Difference(current, hoveredCurrent));
-    }
+    });
 }

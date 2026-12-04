@@ -1,5 +1,9 @@
+using ChessEmulator.App;
 using ChessEmulator.Chess;
 using ChessEmulator.UI;
+using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Media;
 using Xunit;
 
 namespace ChessEmulator.UiTests;
@@ -45,9 +49,9 @@ public class GameResultTextTests
     [Fact(DisplayName = "Результат: цвета плашки")]
     public void BannerStyle()
     {
-        var white = GameResultText.BannerStyle(GameResultState.WhiteWins);
-        var black = GameResultText.BannerStyle(GameResultState.BlackWins);
-        var draw = GameResultText.BannerStyle(GameResultState.Draw);
+        var white = GameResultStyle.BannerStyle(GameResultState.WhiteWins);
+        var black = GameResultStyle.BannerStyle(GameResultState.BlackWins);
+        var draw = GameResultStyle.BannerStyle(GameResultState.Draw);
 
         // Кто выиграл, тот и красит плашку: у белых она светлая, у чёрных тёмная
         Assert.True(Brightness(white.Plate) > Brightness(black.Plate));
@@ -61,12 +65,12 @@ public class GameResultTextTests
         }
 
         // В тёмной строке состояния финал подсвечен одинаково, а идущая партия — нет
-        var strip = Color.FromArgb(45, 45, 48);
-        Assert.Equal(Color.Gainsboro, GameResultText.StatusColor(GameResultState.InProgress));
+        var strip = Color.FromRgb(45, 45, 48);
+        Assert.Equal(Colors.Gainsboro, GameResultStyle.StatusColor(GameResultState.InProgress));
         foreach (var state in new[] { GameResultState.WhiteWins, GameResultState.BlackWins, GameResultState.Draw })
         {
-            Assert.NotEqual(Color.Gainsboro, GameResultText.StatusColor(state));
-            Assert.True(Brightness(GameResultText.StatusColor(state)) - Brightness(strip) > 60,
+            Assert.NotEqual(Colors.Gainsboro, GameResultStyle.StatusColor(state));
+            Assert.True(Brightness(GameResultStyle.StatusColor(state)) - Brightness(strip) > 60,
                 "надпись о финале видна на полосе состояния");
         }
     }

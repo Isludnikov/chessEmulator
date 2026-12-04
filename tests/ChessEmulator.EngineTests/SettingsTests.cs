@@ -215,17 +215,26 @@ public class SettingsTests(ITestOutputHelper output)
         // утверждения о нём истинны. Здесь кладём файл в каталог из PATH и проверяем находку.
         var dir = Path.Combine(Path.GetTempPath(), "ChessEmulatorTests", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
-        var exe = Path.Combine(dir, "stockfish-windows-x86-64-avx2.exe");
+        // Имя из списка известных у каждой ОС своё: сборка с сайта в Windows, пакет в Linux и macOS.
+        var exe = Path.Combine(dir, OperatingSystem.IsWindows() ? "stockfish-windows-x86-64-avx2.exe" : "stockfish");
         File.WriteAllText(exe, string.Empty);
-        // Сборка с именем не из списка известных: её находит шаблон stockfish*.exe.
-        var custom = Path.Combine(dir, "stockfish-17-своя-сборка.exe");
+        // Сборка с именем не из списка известных: её находит шаблон stockfish*.
+        var custom = Path.Combine(dir, "stockfish-17-своя-сборка" + EngineLocator.ExecutableSuffix);
         File.WriteAllText(custom, string.Empty);
+        if (!OperatingSystem.IsWindows())
+        {
+            // В Linux и macOS движком считается только исполняемый файл.
+            const UnixFileMode mode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+            File.SetUnixFileMode(exe, mode);
+            File.SetUnixFileMode(custom, mode);
+        }
 
         var previousPath = Environment.GetEnvironmentVariable("PATH");
         try
         {
-            // Кавычки вокруг записи PATH — законная запись в Windows.
-            Environment.SetEnvironmentVariable("PATH", $"\"{dir}\"{Path.PathSeparator}{previousPath}");
+            // Кавычки вокруг записи PATH — законная запись в Windows; в остальных ОС их нет.
+            var entry = OperatingSystem.IsWindows() ? $"\"{dir}\"" : dir;
+            Environment.SetEnvironmentVariable("PATH", $"{entry}{Path.PathSeparator}{previousPath}");
 
             var found = EngineLocator.FindAll();
             Assert.Contains(exe, found, StringComparer.OrdinalIgnoreCase);  // файл найден

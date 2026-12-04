@@ -21,7 +21,7 @@ public sealed class UciEngineTests : IAsyncLifetime
     /// </summary>
     internal static string EnginePath =>
         Environment.GetEnvironmentVariable("CHESS_TESTS_ENGINE")
-        ?? Path.Combine(AppContext.BaseDirectory, "FakeUciEngine.exe");
+        ?? Path.Combine(AppContext.BaseDirectory, "FakeUciEngine" + EngineLocator.ExecutableSuffix);
 
     public async ValueTask InitializeAsync()
     {

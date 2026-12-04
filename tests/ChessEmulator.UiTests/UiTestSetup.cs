@@ -1,25 +1,42 @@
-using System.Runtime.CompilerServices;
+using Avalonia;
+using Avalonia.Headless;
+using Xunit;
 using Xunit.Sdk;
 using Xunit.v3;
 
-// Контролы WinForms держат общее состояние процесса, а часть проверок зависит
-// от времени (анимация шкалы оценки), поэтому классы тестов не идут параллельно.
+// Интерфейс живёт в одном потоке диспетчера, а часть проверок зависит от времени
+// (анимация шкалы оценки), поэтому классы тестов не идут параллельно.
 [assembly: Parallelization(Mode = ParallelMode.None)]
 
 namespace ChessEmulator.UiTests;
 
-internal static class UiTestSetup
+/// <summary>
+/// Запуск тестов интерфейса без экрана. Один сеанс Avalonia на весь процесс: окна создаются
+/// и рисуются в памяти настоящим Skia, поэтому проверки по точкам работают в любой ОС.
+/// </summary>
+internal static class Ui
 {
-    /// <summary>
-    /// Общие для процесса настройки Windows Forms. Должны выполниться до создания
-    /// первого контрола: SetCompatibleTextRenderingDefault бросает исключение,
-    /// если окно уже создано. Инициализатор модуля срабатывает раньше любого теста —
-    /// раньше, чем это делал прежний [STAThread] Main.
-    /// </summary>
-    [ModuleInitializer]
-    internal static void Initialize()
-    {
-        Application.EnableVisualStyles();
-        Application.SetCompatibleTextRenderingDefault(false);
-    }
+    private static readonly Lazy<HeadlessUnitTestSession> Session =
+        new(() => HeadlessUnitTestSession.StartNew(typeof(Ui)));
+
+    /// <summary>Точка входа, которую ищет HeadlessUnitTestSession.</summary>
+    public static AppBuilder BuildAvaloniaApp() =>
+        AppBuilder.Configure<ChessApp>()
+            .UseSkia()
+            .WithInterFont()
+            .UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false });
+
+    /// <summary>Выполняет тест в потоке интерфейса.</summary>
+    public static Task Run(Action test) =>
+        Session.Value.Dispatch(test, TestContext.Current.CancellationToken);
+
+    /// <summary>Выполняет асинхронный тест в потоке интерфейса; ожидания прокачивают диспетчер.</summary>
+    public static Task Run(Func<Task> test) =>
+        // Сеанс дожидается только задачи с результатом: задачу без него он вернул бы как
+        // готовое значение, и тест кончался бы на первом же ожидании, ничего не проверив.
+        Session.Value.Dispatch(async () =>
+        {
+            await test();
+            return true;
+        }, TestContext.Current.CancellationToken);
 }

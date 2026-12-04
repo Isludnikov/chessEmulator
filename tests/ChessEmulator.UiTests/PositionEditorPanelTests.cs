@@ -1,4 +1,7 @@
 using ChessEmulator.Chess;
+using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Media;
 using Xunit;
 using ChessEmulator.UI;
 
@@ -12,7 +15,8 @@ public class PositionEditorPanelTests
 {
     private static PositionEditorPanel NewPanel(string? fen = null)
     {
-        var panel = new PositionEditorPanel { ClientSize = new Size(360, 600) };
+        var panel = new PositionEditorPanel { Width = 360, Height = 600 };
+        UiHarness.Host(panel, 360, 600);
         panel.LoadFrom(Position.FromFen(fen ?? Position.StartFen));
         return panel;
     }
@@ -20,10 +24,10 @@ public class PositionEditorPanelTests
     private static string At(PositionEditorPanel panel, string square) =>
         panel.Builder[Sq.Parse(square)].ToFenChar().ToString();
 
-    [WinFormsFact(DisplayName = "Редактор: расстановка фигур")]
-    public void Placement()
+    [Fact(DisplayName = "Редактор: расстановка фигур")]
+    public Task Placement() => Ui.Run(() =>
     {
-        using var panel = NewPanel();
+        var panel = NewPanel();
         var changes = 0;
         // ReSharper disable once AccessToModifiedClosure
         panel.PositionChanged += (_, _) => changes++;
@@ -34,11 +38,11 @@ public class PositionEditorPanelTests
         panel.Builder.Clear();
         panel.SyncFromBuilder();
 
-        panel.HandleSquareClick(Sq.Parse("e4"), MouseButtons.Left);
+        panel.HandleSquareClick(Sq.Parse("e4"), MouseButton.Left);
         Assert.Equal("P", At(panel, "e4"));  // щелчок ставит фигуру кисти
         Assert.True(changes > 0, "об изменении сообщили");
 
-        panel.HandleSquareClick(Sq.Parse("e4"), MouseButtons.Right);
+        panel.HandleSquareClick(Sq.Parse("e4"), MouseButton.Right);
         Assert.True(panel.Builder[Sq.Parse("e4")].IsEmpty, "правая кнопка стирает");
 
         // Перетаскивание
@@ -51,7 +55,7 @@ public class PositionEditorPanelTests
         Assert.True(panel.Builder[Sq.Parse("h8")].IsEmpty, "сброс мимо доски стирает фигуру");
 
         changes = 0;
-        panel.HandleSquareClick(Sq.None, MouseButtons.Left);
+        panel.HandleSquareClick(Sq.None, MouseButton.Left);
         panel.HandlePieceDrag(Sq.None, Sq.Parse("e4"));
         Assert.Equal(0, changes);  // клетка вне доски игнорируется
 
@@ -66,50 +70,49 @@ public class PositionEditorPanelTests
         Assert.Equal(PieceColor.Black, panel.Builder.SideToMove);  // очередь хода из FEN
 
         // Кнопки очистки и начальной позиции
-        UiHarness.FindButton(panel, "Начальная позиция").PerformClick();
+        UiHarness.Press(UiHarness.FindButton(panel, "Начальная позиция"));
         Assert.Equal(Position.StartFen, panel.Builder.ToFen());  // кнопка возвращает начальную позицию
-        UiHarness.FindButton(panel, "Очистить доску").PerformClick();
+        UiHarness.Press(UiHarness.FindButton(panel, "Очистить доску"));
         Assert.Equal("8/8/8/8/8/8/8/8 w - - 0 1", panel.Builder.ToFen());  // кнопка очищает доску
 
-        // ReSharper disable once AccessToDisposedClosure
-        Assert.Null(Record.Exception(() => UiHarness.Render(panel).Dispose()));  // панель рисуется
-    }
+        Assert.Null(Record.Exception(() => UiHarness.Render(panel)));  // панель рисуется
+    });
 
-    [WinFormsFact(DisplayName = "Редактор: флаги позиции")]
-    public void Flags()
+    [Fact(DisplayName = "Редактор: флаги позиции")]
+    public Task Flags() => Ui.Run(() =>
     {
-        using var panel = NewPanel("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1");
+        var panel = NewPanel("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1");
 
         var blackToMove = UiHarness.ByText<RadioButton>(panel, "Ход чёрных");
         var whiteToMove = UiHarness.ByText<RadioButton>(panel, "Ход белых");
-        Assert.True(whiteToMove.Checked, "отмечен ход белых");
+        Assert.True(whiteToMove.IsChecked, "отмечен ход белых");
 
-        blackToMove.Checked = true;
+        blackToMove.IsChecked = true;
         Assert.Equal(PieceColor.Black, panel.Builder.SideToMove);  // переключили очередь хода
         Assert.Equal("b", panel.Builder.ToFen().Split(' ')[1]);  // очередь хода видна в FEN
-        whiteToMove.Checked = true;
+        whiteToMove.IsChecked = true;
         Assert.Equal(PieceColor.White, panel.Builder.SideToMove);  // вернули ход белым
 
         var whiteShort = UiHarness.ByText<CheckBox>(panel, "0-0 белые");
         var blackLong = UiHarness.ByText<CheckBox>(panel, "0-0-0 чёрные");
-        Assert.True(whiteShort.Checked && blackLong.Checked, "права из позиции отмечены");
+        Assert.True(whiteShort.IsChecked == true && blackLong.IsChecked == true, "права из позиции отмечены");
 
-        whiteShort.Checked = false;
+        whiteShort.IsChecked = false;
         Assert.Equal("Qkq", panel.Builder.ToFen().Split(' ')[2]);  // право снято
-        whiteShort.Checked = true;
+        whiteShort.IsChecked = true;
         Assert.Equal("KQkq", panel.Builder.ToFen().Split(' ')[2]);  // право возвращено
 
         // Невозможное право снимается само
-        panel.HandleSquareClick(Sq.Parse("h1"), MouseButtons.Right);
+        panel.HandleSquareClick(Sq.Parse("h1"), MouseButton.Right);
         Assert.Equal("Qkq", panel.Builder.ToFen().Split(' ')[2]);  // без ладьи право исчезает
-        Assert.False(whiteShort.Checked, "флажок снялся вслед за позицией");
+        Assert.False(whiteShort.IsChecked, "флажок снялся вслед за позицией");
 
         // Поле взятия на проходе
-        using var ep = NewPanel("4k3/8/8/2ppP3/8/8/8/4K3 w - - 0 1");
+        var ep = NewPanel("4k3/8/8/2ppP3/8/8/8/4K3 w - - 0 1");
         var combo = UiHarness.Find<ComboBox>(ep);
         Assert.Equal(3, combo.Items.Count);  // в списке поля и «нет»
         Assert.Equal("нет", combo.SelectedItem as string ?? "");  // по умолчанию поле не выбрано
-        Assert.True(combo.Enabled, "список доступен");
+        Assert.True(combo.IsEnabled, "список доступен");
 
         combo.SelectedItem = "d6";
         Assert.Equal("d6", Sq.Name(ep.Builder.EnPassant));  // поле взятия на проходе задано
@@ -117,14 +120,14 @@ public class PositionEditorPanelTests
         combo.SelectedIndex = 0;
         Assert.Equal(Sq.None, ep.Builder.EnPassant);  // поле снято
 
-        using var noEp = NewPanel();
-        Assert.False(UiHarness.Find<ComboBox>(noEp).Enabled, "без подходящих пешек список выключен");
-    }
+        var noEp = NewPanel();
+        Assert.False(UiHarness.Find<ComboBox>(noEp).IsEnabled, "без подходящих пешек список выключен");
+    });
 
-    [WinFormsFact(DisplayName = "Редактор: проверка и применение")]
-    public void ApplyAndCancel()
+    [Fact(DisplayName = "Редактор: проверка и применение")]
+    public Task ApplyAndCancel() => Ui.Run(() =>
     {
-        using var panel = NewPanel();
+        var panel = NewPanel();
         string? applied = null;
         var cancelled = 0;
         panel.Applied += (_, e) => applied = e.Fen;
@@ -132,70 +135,69 @@ public class PositionEditorPanelTests
 
         var apply = UiHarness.FindButton(panel, "Применить");
         var cancel = UiHarness.FindButton(panel, "Отмена");
-        Assert.True(apply.Enabled, "корректную позицию можно применить");
+        Assert.True(apply.IsEnabled, "корректную позицию можно применить");
 
         // Убираем белого короля — применять нельзя
-        panel.HandleSquareClick(Sq.Parse("e1"), MouseButtons.Right);
-        Assert.False(apply.Enabled, "без короля применить нельзя");
-        apply.PerformClick();
+        panel.HandleSquareClick(Sq.Parse("e1"), MouseButton.Right);
+        Assert.False(apply.IsEnabled, "без короля применить нельзя");
+        UiHarness.Press(apply);
         Assert.Null(applied);  // нажатие не проходит
 
-        var status = UiHarness.All(panel).OfType<Label>()
-            .FirstOrDefault(l => l.Text.Contains("корол", StringComparison.OrdinalIgnoreCase));
+        var status = UiHarness.All(panel).OfType<TextBlock>()
+            .FirstOrDefault(l => (l.Text ?? "").Contains("корол", StringComparison.OrdinalIgnoreCase));
         Assert.True(status != null, "ошибка показана на панели");
 
         // Возвращаем короля
         panel.SetFen("4k3/8/8/8/8/8/8/4K3 w - - 0 1");
-        Assert.True(apply.Enabled, "после исправления применить можно");
+        Assert.True(apply.IsEnabled, "после исправления применить можно");
 
-        apply.PerformClick();
+        UiHarness.Press(apply);
         Assert.Equal("4k3/8/8/8/8/8/8/4K3 w - - 0 1", applied);  // применение отдаёт FEN
 
-        cancel.PerformClick();
+        UiHarness.Press(cancel);
         Assert.Equal(1, cancelled);  // отмена сообщает владельцу
 
         // Применение отдаёт уже исправленную позицию
-        using var normalize = NewPanel("4k3/8/8/8/8/8/8/4K2R w KQkq - 0 1");
+        var normalize = NewPanel("4k3/8/8/8/8/8/8/4K2R w KQkq - 0 1");
         string? normalized = null;
         normalize.Applied += (_, e) => normalized = e.Fen;
-        UiHarness.FindButton(normalize, "Применить").PerformClick();
+        UiHarness.Press(UiHarness.FindButton(normalize, "Применить"));
         // невозможные права сняты при применении
         Assert.Equal("4k3/8/8/8/8/8/8/4K2R w K - 0 1", normalized);
 
         // Позиция с шахом стороне не на ходу применяться не должна
-        using var illegal = NewPanel("4k3/8/8/8/8/8/8/4R1K1 w - - 0 1");
-        Assert.False(UiHarness.FindButton(illegal, "Применить").Enabled, "шах стороне не на ходу блокирует применение");
+        var illegal = NewPanel("4k3/8/8/8/8/8/8/4R1K1 w - - 0 1");
+        Assert.False(UiHarness.FindButton(illegal, "Применить").IsEnabled, "шах стороне не на ходу блокирует применение");
 
         // А мат — вполне допустимая позиция для разбора
-        using var mate = NewPanel("6kR/5ppp/8/8/8/8/5PPP/6K1 b - - 0 1");
-        Assert.True(UiHarness.FindButton(mate, "Применить").Enabled, "мат можно применить");
-    }
+        var mate = NewPanel("6kR/5ppp/8/8/8/8/5PPP/6K1 b - - 0 1");
+        Assert.True(UiHarness.FindButton(mate, "Применить").IsEnabled, "мат можно применить");
+    });
 
-    [WinFormsFact(DisplayName = "Редактор: позицию, которую не примет движок, можно применить с предупреждением")]
-    public void EngineLimitWarning()
+    [Fact(DisplayName = "Редактор: позицию, которую не примет движок, можно применить с предупреждением")]
+    public Task EngineLimitWarning() => Ui.Run(() =>
     {
         const string fen = "rnbqkbnr/pppppppp/PPPPPPPP/PPPPPPPP/PPPPPPPP/PPPPPPPP/3PPP2/4K3 w kq - 0 1";
-        using var panel = NewPanel(fen);
+        var panel = NewPanel(fen);
         string? applied = null;
         panel.Applied += (_, e) => applied = e.Fen;
 
         var apply = UiHarness.FindButton(panel, "Применить");
-        Assert.True(apply.Enabled, "лишние пешки не мешают применить позицию");
+        Assert.True(apply.IsEnabled, "лишние пешки не мешают применить позицию");
 
-        var status = UiHarness.All(panel).OfType<Label>()
-            .FirstOrDefault(l => l.Text.Contains("движок её не примет", StringComparison.Ordinal));
+        var status = UiHarness.All(panel).OfType<TextBlock>()
+            .FirstOrDefault(l => (l.Text ?? "").Contains("движок её не примет", StringComparison.Ordinal));
         Assert.True(status != null, "предупреждение показано на панели");
 
-        apply.PerformClick();
+        UiHarness.Press(apply);
         Assert.Equal(fen, applied);
-    }
+    });
 
-    [WinFormsFact(DisplayName = "Редактор: палитра фигур")]
-    public void Palette()
+    [Fact(DisplayName = "Редактор: палитра фигур")]
+    public Task Palette() => Ui.Run(() =>
     {
-        using var panel = NewPanel();
+        var panel = NewPanel();
         var palette = UiHarness.Find<PiecePalette>(panel);
-        palette.ClientSize = new Size(330, 110);
 
         Assert.Equal("P", palette.Selected.ToFenChar().ToString());  // по умолчанию выбрана белая пешка
 
@@ -208,19 +210,19 @@ public class PositionEditorPanelTests
 
         panel.Builder.Clear();
         panel.SyncFromBuilder();
-        panel.HandleSquareClick(Sq.Parse("g8"), MouseButtons.Left);
+        panel.HandleSquareClick(Sq.Parse("g8"), MouseButton.Left);
         Assert.Equal("n", At(panel, "g8"));  // кисть ставит выбранную фигуру
 
         // Ластик — пустая фигура
         palette.Selected = Piece.Empty;
         Assert.True(panel.Brush.IsEmpty, "ластик выбран");
-        panel.HandleSquareClick(Sq.Parse("g8"), MouseButtons.Left);
+        panel.HandleSquareClick(Sq.Parse("g8"), MouseButton.Left);
         Assert.True(panel.Builder[Sq.Parse("g8")].IsEmpty, "ластик стирает левым щелчком");
 
         // Щелчки по палитре выбирают фигуру
         palette.Selected = new Piece(PieceColor.White, PieceType.Pawn);
         changes = 0;
-        var cell = palette.ClientSize.Width / 7;
+        var cell = (int)palette.Bounds.Width / 7;
         UiHarness.Click(palette, new Point(cell / 2, cell / 2));
         Assert.True(changes > 0, "щелчок по палитре меняет выбор");
         Assert.Equal("K", palette.Selected.ToFenChar().ToString());  // выбран белый король
@@ -228,35 +230,34 @@ public class PositionEditorPanelTests
         UiHarness.Click(palette, new Point(cell / 2, cell + cell / 2));
         Assert.Equal("k", palette.Selected.ToFenChar().ToString());  // во втором ряду чёрные фигуры
 
-        Assert.Null(Record.Exception(() => UiHarness.Render(palette).Dispose()));  // палитра рисуется
-    }
+        Assert.Null(Record.Exception(() => UiHarness.Render(palette)));  // палитра рисуется
+    });
 
-    [WinFormsFact(DisplayName = "Редактор: фигура палитры под курсором подсвечена")]
-    public void PaletteHover()
+    [Fact(DisplayName = "Редактор: фигура палитры под курсором подсвечена")]
+    public Task PaletteHover() => Ui.Run(() =>
     {
-        using var panel = NewPanel();
+        var panel = NewPanel();
         var palette = UiHarness.Find<PiecePalette>(panel);
-        palette.ClientSize = new Size(330, 110);
-        using var plain = UiHarness.Render(palette);
+        var plain = UiHarness.Render(palette);
 
-        var cell = palette.ClientSize.Width / 7;
+        var cell = (int)palette.Bounds.Width / 7;
         var whiteQueen = new Point(cell + cell / 2, cell / 2);
         var underEraser = new Point(cell * 6 + cell / 2, cell + cell / 2);  // ластик один, под ним пусто
 
-        UiHarness.MouseMove(palette, whiteQueen, MouseButtons.None);
-        using var hovered = UiHarness.Render(palette);
+        UiHarness.MouseMove(palette, whiteQueen, MouseButton.None);
+        var hovered = UiHarness.Render(palette);
         Assert.True(UiHarness.Difference(plain, hovered) > 200, "фигура под курсором подсвечена");
-        Assert.Equal(Cursors.Hand, palette.Cursor);  // и курсор показывает, что её можно выбрать
+        Assert.True(palette.HandCursorShown);  // и курсор показывает, что её можно выбрать
         Assert.Equal("P", palette.Selected.ToFenChar().ToString());  // наведение выбор не меняет
 
-        UiHarness.MouseMove(palette, underEraser, MouseButtons.None);
-        using var away = UiHarness.Render(palette);
+        UiHarness.MouseMove(palette, underEraser, MouseButton.None);
+        var away = UiHarness.Render(palette);
         Assert.Equal(0, UiHarness.Difference(plain, away));  // мимо фигур подсветки нет
-        Assert.Equal(Cursors.Default, palette.Cursor);
+        Assert.False(palette.HandCursorShown);
 
-        UiHarness.MouseMove(palette, whiteQueen, MouseButtons.None);
+        UiHarness.MouseMove(palette, whiteQueen, MouseButton.None);
         UiHarness.MouseLeave(palette);
-        using var left = UiHarness.Render(palette);
+        var left = UiHarness.Render(palette);
         Assert.Equal(0, UiHarness.Difference(plain, left));  // курсор ушёл — подсветка погасла
-    }
+    });
 }

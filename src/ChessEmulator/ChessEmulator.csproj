@@ -2,26 +2,32 @@
 
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net11.0-windows7.0</TargetFramework>
-    <UseWindowsForms>true</UseWindowsForms>
+    <TargetFramework>net11.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>latest</LangVersion>
     <RootNamespace>ChessEmulator</RootNamespace>
     <AssemblyName>ChessEmulator</AssemblyName>
-    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
-    <ApplicationVisualStyles>true</ApplicationVisualStyles>
-    <ApplicationUseCompatibleTextRendering>false</ApplicationUseCompatibleTextRendering>
+    <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
     <Version>1.0.0</Version>
     <Product>Chess Emulator</Product>
     <Company>ChessEmulator</Company>
   </PropertyGroup>
 
   <ItemGroup>
+    <PackageReference Include="Avalonia" Version="12.2.1" />
+    <PackageReference Include="Avalonia.Desktop" Version="12.2.1" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="12.2.1" />
+    <PackageReference Include="Avalonia.Fonts.Inter" Version="12.2.1" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\ChessEmulator.Core\ChessEmulator.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- Палитра фигур и прочие внутренние классы интерфейса проверяются тестами. -->
     <InternalsVisibleTo Include="ChessEmulator.UiTests" />
-    <!-- Сырые команды UCI (Send/SetOption/SetPosition) закрыты от интерфейса, но нужны тестам. -->
-    <InternalsVisibleTo Include="ChessEmulator.EngineTests" />
   </ItemGroup>
 
 </Project>

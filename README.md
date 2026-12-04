@@ -1,6 +1,6 @@
 # Chess Emulator
 
-Интерактивная шахматная доска на Windows Forms (.NET 10) для разбора партий и консультаций с движком Stockfish.
+Интерактивная шахматная доска для разбора партий и консультаций с движком Stockfish. Написана на Avalonia (.NET 11) и работает в Windows, Linux и macOS.
 
 ![Окно программы](docs/screenshot.png)
 
@@ -35,9 +35,18 @@
 
 ## Требования
 
-- Windows 10/11
-- [.NET 10 SDK](https://dotnet.microsoft.com/download) для сборки (для запуска достаточно .NET 10 Desktop Runtime)
-- Stockfish — скачивается отдельно, см. ниже
+- Windows 10/11, Linux (X11 или Wayland через XWayland) или macOS
+- [.NET 11 SDK](https://dotnet.microsoft.com/download) для сборки (для запуска достаточно .NET 11 Runtime)
+- Stockfish — ставится отдельно, см. ниже
+
+Проверено в Windows 11 и в Ubuntu 24.04 (WSL): сборка, все наборы тестов, запуск окна. В macOS программа
+собирается из тех же исходников, но не проверялась.
+
+В Linux окну нужны библиотеки X11 и fontconfig; в минимальной установке их может не быть:
+
+```bash
+sudo apt install libice6 libsm6 libx11-6 libfontconfig1
+```
 
 ## Сборка и запуск
 
@@ -55,12 +64,20 @@ dotnet run --project src/ChessEmulator -- samples/opera-game.pgn
 
 Движок не хранится в репозитории (папка `engine` в `.gitignore`) — скачайте его с [stockfishchess.org/download](https://stockfishchess.org/download) или со [страницы релизов на GitHub](https://github.com/official-stockfish/Stockfish/releases) и сделайте одно из двух:
 
-1. Положите `stockfish.exe` в папку `engine` рядом с исполняемым файлом программы — он подхватится автоматически.
+1. Положите исполняемый файл движка (`stockfish.exe` в Windows, `stockfish` в Linux и macOS) в папку `engine` рядом с исполняемым файлом программы — он подхватится автоматически.
 2. Или укажите путь вручную: меню **Движок → Настройки движка…**, кнопка **Обзор…**.
 
-Программа также сама просматривает `%ProgramFiles%\Stockfish`, `%LOCALAPPDATA%\Programs\stockfish`, папку загрузок и каталоги из `PATH`. Подойдёт любой движок с интерфейсом UCI, не только Stockfish. Проверено со Stockfish 19 (сборка `stockfish-windows-x86-64-universal`).
+В Linux и macOS проще поставить движок пакетным менеджером — программа найдёт его сама:
 
-Путь и настройки сохраняются в `%AppData%\ChessEmulator\settings.json`.
+```bash
+sudo apt install stockfish     # Debian, Ubuntu
+sudo dnf install stockfish     # Fedora
+brew install stockfish         # macOS
+```
+
+Кроме папки `engine` программа просматривает каталоги из `PATH` и обычные места установки: в Windows — `%ProgramFiles%\Stockfish`, `%LOCALAPPDATA%\Programs\stockfish` и папку загрузок; в Linux и macOS — `/usr/games`, `/usr/bin`, `/usr/local/bin`, `/opt/homebrew/bin`, `/snap/bin`, `~/.local/bin`. В Linux и macOS файл движка должен быть исполняемым (`chmod +x`). Подойдёт любой движок с интерфейсом UCI, не только Stockfish. Проверено со Stockfish 19 (сборка `stockfish-windows-x86-64-universal`).
+
+Путь и настройки сохраняются в `settings.json`: в Windows — `%AppData%\ChessEmulator`, в Linux — `~/.config/ChessEmulator`, в macOS — `~/Library/Application Support/ChessEmulator`.
 
 ## Горячие клавиши
 
@@ -76,24 +93,27 @@ dotnet run --project src/ChessEmulator -- samples/opera-game.pgn
 | Ctrl+N / Ctrl+O / Ctrl+S | Новая партия / открыть PGN / сохранить PGN |
 | Ctrl+C / Ctrl+V | Копировать FEN / вставить FEN |
 
+В macOS вместо Ctrl — Cmd. Пока курсор стоит в поле комментария или FEN, клавиши без Ctrl достаются полю, а Ctrl+C и Ctrl+V работают с его текстом.
+
 ## Структура проекта
 
 ```
-src/ChessEmulator/
+src/ChessEmulator.Core/           всё, что не зависит от интерфейса
   Chess/      правила игры: позиция и её строитель, генерация ходов, SAN, дерево партии, PGN
-  Engine/     обёртка над UCI-движком, поиск исполняемого файла
+  Engine/     обёртка над UCI-движком, поиск исполняемого файла, сложность соперника
+  App/        настройки приложения, формулировки результата партии
+src/ChessEmulator/                приложение Avalonia
   UI/         доска, шкала оценки, запись партии, главное окно, диалоги
-  App/        настройки приложения
 tests/ChessEmulator.CoreTests/    правила, нотация, дерево партии, PGN, строитель позиции
 tests/ChessEmulator.EngineTests/  обёртка UCI, типы движка, настройки, поиск движка
-tests/ChessEmulator.UiTests/      доска, редактор позиции, запись партии, шкала оценки, отрисовка фигур
+tests/ChessEmulator.UiTests/      главное окно, доска, редактор позиции, запись партии, шкала оценки, диалоги
 tests/FakeUciEngine/              поддельный движок для тестов обёртки
 samples/                          пример партии в PGN
 ```
 
 ## Тесты
 
-Тесты написаны на xUnit (пакет `xunit.v3` 4.0.1) и запускаются обычным `dotnet test`:
+Тесты написаны на xUnit (пакет `xunit.v3`) и запускаются обычным `dotnet test`:
 
 ```bash
 dotnet test
@@ -102,7 +122,8 @@ dotnet test
 Есть и скрипт-обёртка — он делает то же самое плюс включает глубокие прогоны по ключу `-Full`:
 
 ```bash
-powershell -ExecutionPolicy Bypass -File tests/run-all.ps1 -Full
+powershell -ExecutionPolicy Bypass -File tests/run-all.ps1 -Full   # Windows
+pwsh tests/run-all.ps1 -Full                                         # Linux, macOS
 ```
 
 Наборы можно запускать и по отдельности:
@@ -160,7 +181,9 @@ combo с пробелами, button, string без значения), строк
 dotnet test tests/ChessEmulator.UiTests
 ```
 
-Интерфейс без показа окон: контролы рисуются в картинку, а мышь подаётся синтетически.
+Интерфейс без экрана (Avalonia Headless): окна и контролы создаются в памяти и рисуются настоящим
+Skia, а мышь и клавиши подаются синтетически — поэтому набор идёт одинаково в любой ОС, в том числе
+на сервере сборки без графики.
 Доска — попадание по всем 64 клеткам (в том числе перевёрнутая), ходы щелчками и перетаскиванием,
 превращение пешки с выбором и отказом, запрет взаимодействия, режим редактора и его события,
 подсветка шаха и последнего хода, стрелки, координаты, плашка с результатом (не вылезает
@@ -194,8 +217,12 @@ dotnet test tests/ChessEmulator.UiTests
 на `isready`. На этих режимах и проверяются сторожевые таймеры обёртки.
 
 Набор EngineTests содержит и проверку на настоящем движке (`RealStockfishTests`, признак
-`Категория=Интеграция`): берётся `engine/stockfish.exe` (или путь из `CHESS_TESTS_REAL_ENGINE`),
+`Категория=Интеграция`): берётся движок из папки `engine` (или путь из `CHESS_TESTS_REAL_ENGINE`),
 а если движка нет — тест пропускается.
 
-Не покрыто автотестами главное окно (`MainForm`): его поведение завязано на живой движок,
-диалоги и буфер обмена — это проверяется вручную.
+Главное окно (`MainWindow`) проверяется тем же набором UiTests: горячие клавиши, кнопки под записью
+партии, комментарии, редактор позиции, список вариантов и советы, а с поддельным движком — запуск,
+ход соперника с ослаблением, подсказка, разбор партии, зависание и перезапуск. Диалоги, выбор файлов
+и буфер обмена окно получает через интерфейс `IUserDialogs`; тесты подставляют свою реализацию
+и отвечают за пользователя сами, настоящий буфер обмена системы не трогается. Вручную остаётся
+проверять только сами системные диалоги и внешний вид.

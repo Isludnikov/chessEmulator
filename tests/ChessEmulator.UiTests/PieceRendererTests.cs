@@ -1,4 +1,7 @@
 using ChessEmulator.Chess;
+using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Media;
 using Xunit;
 using ChessEmulator.UI;
 
@@ -17,17 +20,17 @@ public class PieceRendererTests
         PieceType.Bishop, PieceType.Knight, PieceType.Pawn
     ];
 
-    private static readonly Color Background = Color.FromArgb(240, 217, 181);
+    private static readonly Color Background = Color.FromRgb(240, 217, 181);
     private static readonly Rectangle Cell = new(0, 0, 96, 96);
 
     // ------------------------------------------------------------ Пропорции
 
-    [WinFormsFact(DisplayName = "Фигуры: пропорции")]
-    public void Proportions()
+    [Fact(DisplayName = "Фигуры: пропорции")]
+    public Task Proportions() => Ui.Run(() =>
     {
         var bounds = Types.ToDictionary(t => t, t =>
         {
-            using var bitmap = Draw(new Piece(PieceColor.White, t), Cell, Background);
+            var bitmap = Draw(new Piece(PieceColor.White, t), Cell, Background);
             return UiHarness.InkBounds(bitmap, Background);
         });
 
@@ -65,22 +68,21 @@ public class PieceRendererTests
 
         var knight = Mirror(PieceType.Knight);
         Assert.True(knight > 0.06, $"конь нарисован в профиль ({knight:P1})");
-    }
+    });
 
     /// <summary>Несимметричность самой фигуры: тень в расчёт не идёт.</summary>
     private static double Mirror(PieceType type)
     {
-        using var bitmap = Draw(new Piece(PieceColor.White, type), Cell, Background);
-        return UiHarness.MirrorDifference(bitmap, Color.FromArgb(252, 252, 250));
+        var bitmap = Draw(new Piece(PieceColor.White, type), Cell, Background);
+        return UiHarness.MirrorDifference(bitmap, Color.FromRgb(252, 252, 250));
     }
 
     // ------------------------------------------------------------ Различимость
 
-    [WinFormsFact(DisplayName = "Фигуры: различимость")]
-    public void Distinctness()
+    [Fact(DisplayName = "Фигуры: различимость")]
+    public Task Distinctness() => Ui.Run(() =>
     {
         var images = Types.ToDictionary(t => t, t => Draw(new Piece(PieceColor.White, t), Cell, Background));
-        try
         {
             var tooSimilar = 0;
             var worst = int.MaxValue;
@@ -106,7 +108,6 @@ public class PieceRendererTests
             // Мелкий размер: фигуры должны различаться и на маленькой доске
             var small = new Rectangle(0, 0, 20, 20);
             var tiny = Types.ToDictionary(t => t, t => Draw(new Piece(PieceColor.White, t), small, Background));
-            try
             {
                 var tinySimilar = 0;
                 for (var i = 0; i < Types.Length; i++)
@@ -118,25 +119,17 @@ public class PieceRendererTests
                 }
                 Assert.Equal(0, tinySimilar);  // фигуры различимы в клетке 20 px
             }
-            finally
-            {
-                foreach (var image in tiny.Values) image.Dispose();
-            }
 
             // Цвет фигуры виден: белая заливка светлее чёрной
-            using var whiteKing = Draw(new Piece(PieceColor.White, PieceType.King), Cell, Background);
-            using var blackKing = Draw(new Piece(PieceColor.Black, PieceType.King), Cell, Background);
+            var whiteKing = Draw(new Piece(PieceColor.White, PieceType.King), Cell, Background);
+            var blackKing = Draw(new Piece(PieceColor.Black, PieceType.King), Cell, Background);
             Assert.True(UiHarness.Difference(whiteKing, blackKing) > 500, "белая и чёрная фигуры отличаются");
             Assert.True(Brightness(whiteKing) > Brightness(blackKing) + 20, "белая фигура светлее чёрной");
         }
-        finally
-        {
-            foreach (var image in images.Values) image.Dispose();
-        }
-    }
+    });
 
     /// <summary>Средняя яркость центральной части клетки — там находится корпус фигуры.</summary>
-    private static double Brightness(Bitmap bitmap)
+    private static double Brightness(Frame bitmap)
     {
         double sum = 0;
         var count = 0;
@@ -153,8 +146,8 @@ public class PieceRendererTests
 
     // ------------------------------------------------------------ Отрисовка
 
-    [WinFormsFact(DisplayName = "Фигуры: отрисовка")]
-    public void Drawing()
+    [Fact(DisplayName = "Фигуры: отрисовка")]
+    public Task Drawing() => Ui.Run(() =>
     {
         var cell = new Rectangle(0, 0, 64, 64);
 
@@ -162,7 +155,7 @@ public class PieceRendererTests
         {
             foreach (var type in Types)
             {
-                using var bitmap = Draw(new Piece(color, type), cell, Background);
+                var bitmap = Draw(new Piece(color, type), cell, Background);
                 var ink = UiHarness.InkFraction(bitmap, Background);
                 var name = $"{(color == PieceColor.White ? "белая" : "чёрная")} {type}";
                 Assert.True(ink > 0.10, $"{name}: фигура видна (закрашено {ink:P0})");
@@ -171,12 +164,8 @@ public class PieceRendererTests
         }
 
         // Фигура вписана в клетку и не выходит за её края
-        using var wide = new Bitmap(128, 128);
-        using (var g = Graphics.FromImage(wide))
-        {
-            g.Clear(Background);
-            PieceRenderer.Draw(g, new Piece(PieceColor.Black, PieceType.Queen), new Rectangle(32, 32, 64, 64));
-        }
+        var wide = UiHarness.Paint(128, 128, Background, g =>
+            PieceRenderer.Draw(g, new Piece(PieceColor.Black, PieceType.Queen), new Rectangle(32, 32, 64, 64)));
         // за пределами клетки чисто слева
         Assert.Equal(0.0, Math.Round(UiHarness.InkFraction(wide, new Rectangle(0, 0, 31, 128), Background), 3));
         // за пределами клетки чисто справа
@@ -186,43 +175,30 @@ public class PieceRendererTests
         Assert.True(UiHarness.InkFraction(wide, new Rectangle(32, 32, 64, 64), Background) > 0.10, "внутри клетки фигура есть");
 
         // Прямоугольная клетка: фигура не растягивается
-        using var stretched = Draw(new Piece(PieceColor.White, PieceType.Rook),
+        var stretched = Draw(new Piece(PieceColor.White, PieceType.Rook),
             new Rectangle(0, 0, 120, 60), Background);
         var box = UiHarness.InkBounds(stretched, Background);
         Assert.True(box.Width < box.Height, $"в широкой клетке фигура не растянута (ширина {box.Width}, высота {box.Height})");
 
         // Мелкие и крупные клетки
-        using var small = Draw(new Piece(PieceColor.White, PieceType.Rook), new Rectangle(0, 0, 16, 16), Background);
-        using var large = Draw(new Piece(PieceColor.White, PieceType.Rook), new Rectangle(0, 0, 160, 160), Background);
+        var small = Draw(new Piece(PieceColor.White, PieceType.Rook), new Rectangle(0, 0, 16, 16), Background);
+        var large = Draw(new Piece(PieceColor.White, PieceType.Rook), new Rectangle(0, 0, 160, 160), Background);
         Assert.True(UiHarness.InkFraction(small, Background) > 0.05, "фигура видна в мелкой клетке");
         Assert.True(UiHarness.InkFraction(large, Background) > 0.10, "фигура видна в крупной клетке");
 
         // Пустая фигура и вырожденная клетка ничего не рисуют
-        using var empty = Draw(Piece.Empty, cell, Background);
+        var empty = Draw(Piece.Empty, cell, Background);
         Assert.Equal(0.0, UiHarness.InkFraction(empty, Background));  // пустая клетка остаётся пустой
         // нулевая клетка не ломает отрисовку
-        Assert.Null(Record.Exception(() =>
-        {
-            using var bitmap = new Bitmap(4, 4);
-            using var g = Graphics.FromImage(bitmap);
-            PieceRenderer.Draw(g, new Piece(PieceColor.White, PieceType.Queen), new Rectangle(0, 0, 2, 2));
-        }));
+        Assert.Null(Record.Exception(() => UiHarness.Paint(4, 4, Background, g =>
+            PieceRenderer.Draw(g, new Piece(PieceColor.White, PieceType.Queen), new Rectangle(0, 0, 2, 2)))));
         // фигуры рисуются без шрифтов системы
-        Assert.Null(Record.Exception(() =>
+        Assert.Null(Record.Exception(() => UiHarness.Paint(64, 64, Background, g =>
         {
-            using var bitmap = new Bitmap(64, 64);
-            using var g = Graphics.FromImage(bitmap);
             foreach (var type in Types) PieceRenderer.Draw(g, new Piece(PieceColor.Black, type), cell);
-        }));
-    }
+        })));
+    });
 
-    private static Bitmap Draw(Piece piece, Rectangle cell, Color background)
-    {
-        var bitmap = new Bitmap(cell.Width, cell.Height);
-        using var g = Graphics.FromImage(bitmap);
-        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-        g.Clear(background);
-        PieceRenderer.Draw(g, piece, cell);
-        return bitmap;
-    }
+    private static Frame Draw(Piece piece, Rectangle cell, Color background) =>
+        UiHarness.Paint(cell.Width, cell.Height, background, g => PieceRenderer.Draw(g, piece, cell));
 }

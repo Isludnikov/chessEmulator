@@ -1,13 +1,20 @@
-using System.ComponentModel;
-using System.Drawing.Drawing2D;
+using System.Globalization;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Media;
+using Avalonia.Media.Immutable;
+using Avalonia.Threading;
 using ChessEmulator.Chess;
+using ChessEmulator.Engine;
 
 namespace ChessEmulator.UI;
 
 /// <summary>
-/// Запись партии: ходы основной линии и вариантов в виде кликабельного текста.
+/// Запись партии: ходы основной линии и вариантов в виде кликабельного текста. Высота
+/// контрола равна высоте записи — прокручивает его ScrollViewer владельца.
 /// </summary>
-public sealed class MoveListView : Panel
+public sealed class MoveListView : PointerControl
 {
     private sealed class Token
     {
@@ -15,7 +22,7 @@ public sealed class MoveListView : Panel
         public MoveNode? Node;
         public int Depth;
         public TokenKind Kind;
-        public RectangleF Bounds;
+        public Rect Bounds;
     }
 
     private enum TokenKind { MoveNumber, San, Bracket, Comment, Eval, Glyph }
@@ -23,32 +30,39 @@ public sealed class MoveListView : Panel
     private readonly List<Token> _tokens = [];
     private Game? _game;
     private bool _layoutDirty = true;
+    private double _layoutWidth = -1;
     private Token? _hot;
 
-    private readonly Font _mainFont;
-    private readonly Font _numberFont;
-    private readonly Font _varFont;
-    private readonly Font _commentFont;
+    internal static readonly Color BackColor = Color.FromRgb(32, 32, 34);
+    private static readonly IBrush Background = new ImmutableSolidColorBrush(BackColor);
+    private static readonly IBrush CurrentFill = new ImmutableSolidColorBrush(Color.FromRgb(70, 120, 200));
+    private static readonly IBrush HotFill = new ImmutableSolidColorBrush(Color.FromRgb(58, 58, 62));
+    private static readonly IBrush CurrentText = new ImmutableSolidColorBrush(Colors.White);
+    private static readonly IBrush EmptyHint = new ImmutableSolidColorBrush(Color.FromRgb(120, 120, 125));
+    private static readonly IBrush MainSan = new ImmutableSolidColorBrush(Colors.Gainsboro);
+    private static readonly IBrush VariationSan = new ImmutableSolidColorBrush(Color.FromRgb(160, 170, 185));
+    private static readonly IBrush NumberText = new ImmutableSolidColorBrush(Color.FromRgb(130, 130, 138));
+    private static readonly IBrush CommentText = new ImmutableSolidColorBrush(Color.FromRgb(140, 180, 140));
+    private static readonly IBrush EvalText = new ImmutableSolidColorBrush(Color.FromRgb(150, 150, 160));
+    private static readonly IBrush GlyphText = new ImmutableSolidColorBrush(Color.FromRgb(220, 180, 90));
+    private static readonly IBrush BracketText = new ImmutableSolidColorBrush(Color.FromRgb(120, 120, 128));
+
+    private static readonly (Typeface Face, double Size) MainFont =
+        (new Typeface(FontFamily.Default, FontStyle.Normal, FontWeight.Bold), 14);
+    private static readonly (Typeface Face, double Size) NumberFont = (new Typeface(FontFamily.Default), 14);
+    private static readonly (Typeface Face, double Size) VarFont =
+        (new Typeface(FontFamily.Default, FontStyle.Italic), 12);
+    private static readonly (Typeface Face, double Size) CommentFont = (new Typeface(FontFamily.Default), 12);
+
+    private static readonly Thickness Pad = new(8, 6, 8, 6);
 
     public MoveListView()
     {
-        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer |
-                 ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
-        AutoScroll = true;
-        BackColor = Color.FromArgb(32, 32, 34);
-        ForeColor = Color.Gainsboro;
-        Padding = new Padding(8, 6, 8, 6);
-
-        _mainFont = new Font("Segoe UI", 10.5f, FontStyle.Bold);
-        _numberFont = new Font("Segoe UI", 10.5f, FontStyle.Regular);
-        _varFont = new Font("Segoe UI", 9f, FontStyle.Italic);
-        _commentFont = new Font("Segoe UI", 9f, FontStyle.Regular);
+        ClipToBounds = true;
     }
 
     public event EventHandler<MoveNode>? NodeSelected;
 
-    [Browsable(false)]
-    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public Game? Game
     {
         get => _game;
@@ -60,13 +74,16 @@ public sealed class MoveListView : Panel
     }
 
     /// <summary>Показывать оценки движка рядом с ходами (после анализа партии).</summary>
-    [DefaultValue(true)]
     public bool ShowEvaluations { get; set; } = true;
+
+    /// <summary>Высота записи целиком; 0 — показывать нечего.</summary>
+    internal double ContentHeight { get; private set; }
 
     public void Reload()
     {
         _layoutDirty = true;
-        Invalidate();
+        InvalidateMeasure();
+        InvalidateVisual();
     }
 
     /// <summary>
@@ -76,143 +93,145 @@ public sealed class MoveListView : Panel
     /// </summary>
     private void EnsureLayout()
     {
-        if (!_layoutDirty) return;
-        using var g = Graphics.FromHwnd(IntPtr.Zero);
-        BuildLayout(g);
+        var width = Bounds.Width > 0 ? Bounds.Width : _layoutWidth;
+        if (!_layoutDirty && Math.Abs(width - _layoutWidth) < 0.5) return;
+        BuildLayout(width);
     }
 
+    /// <summary>Прокручивает запись так, чтобы текущий ход был виден.</summary>
     public void ScrollToCurrent()
     {
         if (_game == null) return;
         EnsureLayout();
-        var token = _tokens.FirstOrDefault(t => t.Kind == TokenKind.San && t.Node == _game.Current);
-        if (token == null) return;
+        if (FindCurrent() == null) return;
 
-        var top = (int)token.Bounds.Top + Math.Abs(AutoScrollPosition.Y);
-        var bottom = (int)token.Bounds.Bottom + Math.Abs(AutoScrollPosition.Y);
-        var viewTop = Math.Abs(AutoScrollPosition.Y);
-        var viewBottom = viewTop + ClientSize.Height;
-
-        if (top < viewTop) AutoScrollPosition = new Point(0, Math.Max(0, top - 20));
-        else if (bottom > viewBottom) AutoScrollPosition = new Point(0, Math.Max(0, bottom - ClientSize.Height + 20));
+        // Владелец узнаёт новую высоту записи только после раскладки, поэтому прокрутку
+        // откладываем: сейчас ход ещё может лежать за пределами прокручиваемой области.
+        Dispatcher.UIThread.Post(() =>
+        {
+            EnsureLayout();
+            if (FindCurrent() is { } token) this.BringIntoView(Inflate(token.Bounds).Inflate(new Thickness(0, 20)));
+        }, DispatcherPriority.Background);
     }
 
-    protected override void OnResize(EventArgs e)
+    private Token? FindCurrent() =>
+        _game == null ? null : _tokens.FirstOrDefault(t => t.Kind == TokenKind.San && t.Node == _game.Current);
+
+    protected override Size MeasureOverride(Size availableSize)
     {
-        base.OnResize(e);
-        _layoutDirty = true;
+        var width = double.IsInfinity(availableSize.Width) ? 320 : availableSize.Width;
+        if (_layoutDirty || Math.Abs(width - _layoutWidth) >= 0.5) BuildLayout(width);
+        return new Size(width, ContentHeight);
     }
 
-    protected override void OnPaint(PaintEventArgs e)
+    public override void Render(DrawingContext g)
     {
-        var g = e.Graphics;
-        g.SmoothingMode = SmoothingMode.AntiAlias;
-        g.Clear(BackColor);
+        g.FillRectangle(Background, new Rect(Bounds.Size));
 
-        if (_layoutDirty) BuildLayout(g);
-
-        g.TranslateTransform(AutoScrollPosition.X, AutoScrollPosition.Y);
+        EnsureLayout();
 
         var current = _game?.Current;
 
         foreach (var token in _tokens)
         {
-            var font = FontFor(token);
-            var color = ColorFor(token);
+            var brush = BrushFor(token);
 
             if (token is { Kind: TokenKind.San, Node: not null })
             {
                 if (token.Node == current)
                 {
-                    using var brush = new SolidBrush(Color.FromArgb(70, 120, 200));
-                    g.FillRectangle(brush, Rectangle.Round(Inflate(token.Bounds)));
-                    color = Color.White;
+                    g.FillRectangle(CurrentFill, Round(Inflate(token.Bounds)));
+                    brush = CurrentText;
                 }
                 else if (token == _hot)
                 {
-                    using var brush = new SolidBrush(Color.FromArgb(58, 58, 62));
-                    g.FillRectangle(brush, Rectangle.Round(Inflate(token.Bounds)));
+                    g.FillRectangle(HotFill, Round(Inflate(token.Bounds)));
                 }
             }
 
-            using var textBrush = new SolidBrush(color);
-            g.DrawString(token.Text, font, textBrush, token.Bounds.Location);
+            g.DrawText(Format(token.Text, FontFor(token), brush), token.Bounds.TopLeft);
         }
 
         if (_tokens.Count == 0)
         {
-            using var brush = new SolidBrush(Color.FromArgb(120, 120, 125));
-            g.DrawString("Ходов пока нет. Сделайте ход на доске или откройте PGN.",
-                _commentFont, brush, new PointF(Padding.Left, Padding.Top));
+            g.DrawText(Format("Ходов пока нет. Сделайте ход на доске или откройте PGN.", CommentFont, EmptyHint),
+                new Point(Pad.Left, Pad.Top));
         }
     }
 
-    private static RectangleF Inflate(RectangleF r) => new(r.X - 3, r.Y - 1, r.Width + 6, r.Height + 2);
+    private static FormattedText Format(string text, (Typeface Face, double Size) font, IBrush brush) =>
+        new(text, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, font.Face, font.Size, brush);
 
-    private Font FontFor(Token token) => token.Kind switch
+    private static Rect Inflate(Rect r) => new(r.X - 3, r.Y - 1, r.Width + 6, r.Height + 2);
+
+    private static Rect Round(Rect r) =>
+        new(Math.Round(r.X), Math.Round(r.Y), Math.Round(r.Width), Math.Round(r.Height));
+
+    private static (Typeface Face, double Size) FontFor(Token token) => token.Kind switch
     {
-        TokenKind.San => token.Depth == 0 ? _mainFont : _varFont,
-        TokenKind.MoveNumber => token.Depth == 0 ? _numberFont : _varFont,
-        TokenKind.Comment => _commentFont,
-        TokenKind.Eval => _commentFont,
-        TokenKind.Glyph => token.Depth == 0 ? _mainFont : _varFont,
-        _ => _varFont
+        TokenKind.San => token.Depth == 0 ? MainFont : VarFont,
+        TokenKind.MoveNumber => token.Depth == 0 ? NumberFont : VarFont,
+        TokenKind.Comment => CommentFont,
+        TokenKind.Eval => CommentFont,
+        TokenKind.Glyph => token.Depth == 0 ? MainFont : VarFont,
+        _ => VarFont
     };
 
-    private static Color ColorFor(Token token) => token.Kind switch
+    private static IBrush BrushFor(Token token) => token.Kind switch
     {
-        TokenKind.San => token.Depth == 0 ? Color.Gainsboro : Color.FromArgb(160, 170, 185),
-        TokenKind.MoveNumber => Color.FromArgb(130, 130, 138),
-        TokenKind.Comment => Color.FromArgb(140, 180, 140),
-        TokenKind.Eval => Color.FromArgb(150, 150, 160),
-        TokenKind.Glyph => Color.FromArgb(220, 180, 90),
-        _ => Color.FromArgb(120, 120, 128)
+        TokenKind.San => token.Depth == 0 ? MainSan : VariationSan,
+        TokenKind.MoveNumber => NumberText,
+        TokenKind.Comment => CommentText,
+        TokenKind.Eval => EvalText,
+        TokenKind.Glyph => GlyphText,
+        _ => BracketText
     };
 
     // ------------------------------------------------------------- Раскладка
 
-    private void BuildLayout(Graphics g)
+    private void BuildLayout(double width)
     {
         _tokens.Clear();
+        _hot = null;
         _layoutDirty = false;
+        _layoutWidth = width;
 
         if (_game == null)
         {
-            AutoScrollMinSize = Size.Empty;
+            ContentHeight = 0;
             return;
         }
 
         EmitLine(_game.Root, 0, true);
 
-        float x = Padding.Left;
-        float y = Padding.Top;
-        float maxWidth = Math.Max(120, ClientSize.Width - Padding.Horizontal);
-        float lineHeight = 0;
+        var x = Pad.Left;
+        var y = Pad.Top;
+        var maxWidth = Math.Max(120, width - Pad.Left - Pad.Right);
+        double lineHeight = 0;
         var previousDepth = 0;
 
         foreach (var token in _tokens)
         {
-            var font = FontFor(token);
-            var size = g.MeasureString(token.Text, font, int.MaxValue, StringFormat.GenericTypographic);
-            size.Width += 6;
+            var text = Format(token.Text, FontFor(token), MainSan);
+            var size = new Size(text.WidthIncludingTrailingWhitespace + 6, text.Height);
 
             var startsVariation = token is { Kind: TokenKind.Bracket, Text: "(" };
             var backToMain = token.Depth == 0 && previousDepth > 0;
 
-            if ((x + size.Width > maxWidth && x > Padding.Left) || (startsVariation && x > Padding.Left) || backToMain)
+            if ((x + size.Width > maxWidth && x > Pad.Left) || (startsVariation && x > Pad.Left) || backToMain)
             {
-                x = Padding.Left + token.Depth * 16;
+                x = Pad.Left + token.Depth * 16;
                 y += lineHeight > 0 ? lineHeight + 3 : 20;
                 lineHeight = 0;
             }
 
-            token.Bounds = new RectangleF(x, y, size.Width, size.Height);
+            token.Bounds = new Rect(x, y, size.Width, size.Height);
             x += size.Width;
             lineHeight = Math.Max(lineHeight, size.Height);
             previousDepth = token.Depth;
         }
 
-        AutoScrollMinSize = new Size(0, (int)(y + lineHeight + Padding.Bottom + 4));
+        ContentHeight = _tokens.Count == 0 ? 0 : Math.Ceiling(y + lineHeight + Pad.Bottom + 4);
     }
 
     private void EmitLine(MoveNode parent, int depth, bool forceNumber)
@@ -260,7 +279,7 @@ public sealed class MoveListView : Panel
     private static string FormatEval(MoveNode node)
     {
         if (node.MateIn.HasValue) return node.MateIn.Value > 0 ? $"(#{node.MateIn})" : $"(#-{Math.Abs(node.MateIn.Value)})";
-        return $"({Engine.EngineInfo.FormatPawns(node.EvalCp ?? 0)})";
+        return $"({EngineInfo.FormatPawns(node.EvalCp ?? 0)})";
     }
 
     private void Add(string text, MoveNode? node, int depth, TokenKind kind) =>
@@ -268,54 +287,39 @@ public sealed class MoveListView : Panel
 
     // ------------------------------------------------------------------ Мышь
 
-    protected override void OnMouseMove(MouseEventArgs e)
+    protected internal override void MouseMove(Point at, MouseButton held)
     {
-        base.OnMouseMove(e);
-        var token = HitTest(e.Location);
+        var token = HitTest(at);
         if (token == _hot) return;
         _hot = token;
-        Cursor = token != null ? Cursors.Hand : Cursors.Default;
-        Invalidate();
+        ShowHandCursor(token != null);
+        InvalidateVisual();
     }
 
-    protected override void OnMouseLeave(EventArgs e)
+    protected internal override void MouseLeave()
     {
-        base.OnMouseLeave(e);
         _hot = null;
-        Cursor = Cursors.Default;
-        Invalidate();
+        ShowHandCursor(false);
+        InvalidateVisual();
     }
 
-    protected override void OnMouseDown(MouseEventArgs e)
+    protected internal override void MouseDown(Point at, MouseButton button)
     {
-        base.OnMouseDown(e);
         // По записи ходят левой кнопкой: правая в списках привычно означает меню, а не переход.
-        if (e.Button != MouseButtons.Left) return;
-        var token = HitTest(e.Location);
+        if (button != MouseButton.Left) return;
+        var token = HitTest(at);
         if (token?.Node == null) return;
         NodeSelected?.Invoke(this, token.Node);
     }
 
-    private Token? HitTest(Point location)
+    private Token? HitTest(Point point)
     {
-        var point = new PointF(location.X - AutoScrollPosition.X, location.Y - AutoScrollPosition.Y);
+        EnsureLayout();
         foreach (var token in _tokens)
         {
             if (token is { Kind: TokenKind.San, Node: not null } && Inflate(token.Bounds).Contains(point))
                 return token;
         }
         return null;
-    }
-
-    protected override void Dispose(bool disposing)
-    {
-        if (disposing)
-        {
-            _mainFont.Dispose();
-            _numberFont.Dispose();
-            _varFont.Dispose();
-            _commentFont.Dispose();
-        }
-        base.Dispose(disposing);
     }
 }

@@ -1,10 +1,12 @@
-using System.Reflection;
 using ChessEmulator.App;
 using ChessEmulator.Chess;
 using ChessEmulator.Engine;
 using ChessEmulator.UI;
+using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Media;
 using Xunit;
-using static ChessEmulator.UiTests.MainFormHarness;
+using static ChessEmulator.UiTests.MainWindowHarness;
 
 namespace ChessEmulator.UiTests;
 
@@ -12,7 +14,7 @@ namespace ChessEmulator.UiTests;
 /// Главное окно: всё, что показывает анализ, — список вариантов, советы, стрелки, строка
 /// состояния и знаки разбора. Движок не запущен: его строки подаются обработчику напрямую.
 /// </summary>
-public class MainFormAnalysisTests
+public class MainWindowAnalysisTests
 {
     private const string HintsOffText = "Подсказки движка выключены (H включает).";
 
@@ -23,7 +25,7 @@ public class MainFormAnalysisTests
     /// Объявляет окну, что идёт анализ текущей позиции: без номера поиска любая строка info
     /// считается запоздавшей. Возвращает движок окна — отправителя строк.
     /// </summary>
-    private static UciEngine BeginAnalysis(MainForm form)
+    private static UciEngine BeginAnalysis(MainWindow form)
     {
         SetField(form, "_analysisSearchId", SearchId);
         return Field<UciEngine>(form, "_engine");
@@ -42,41 +44,41 @@ public class MainFormAnalysisTests
         Pv = pv
     };
 
-    private static void Receive(MainForm form, UciEngine sender, EngineInfo info) =>
+    private static void Receive(MainWindow form, UciEngine sender, EngineInfo info) =>
         Call(form, "OnEngineInfo", sender, info);
 
-    private static ListView Lines(MainForm form) => Field<ListView>(form, "_linesView");
+    private static ListBox Lines(MainWindow form) => Field<ListBox>(form, "_linesView");
 
-    private static string Advice(MainForm form) => Field<RichTextBox>(form, "_adviceBox").Text;
+    private static string Advice(MainWindow form) => Field<TextBlock>(form, "_adviceBox").Text ?? "";
+    private static List<EngineLineRow> Rows(MainWindow form) => [.. Lines(form).Items.Cast<EngineLineRow>()];
 
     /// <summary>Стрелки, которые окно отдало доске.</summary>
-    private static List<BoardArrow> Arrows(MainForm form)
+    private static List<BoardArrow> Arrows(MainWindow form)
     {
-        var field = typeof(BoardControl).GetField("_arrows", BindingFlags.Instance | BindingFlags.NonPublic)!;
-        return (List<BoardArrow>)field.GetValue(Field<BoardControl>(form, "_board"))!;
+        return [.. Field<BoardControl>(form, "_board").Arrows];
     }
 
-    [WinFormsFact(DisplayName = "Главное окно: строка анализа попадает в список, советы и строку состояния")]
-    public void СтрокаАнализа()
+    [Fact(DisplayName = "Главное окно: строка анализа попадает в список, советы и строку состояния")]
+    public Task СтрокаАнализа() => Ui.Run(() =>
     {
         WithSettingsFile(() =>
         {
-            using var form = new MainForm();
+            var form = new MainWindow();
             var engine = BeginAnalysis(form);
 
             Receive(form, engine, Line(1, 35, "e2e4", "e7e5", "g1f3"));
 
-            var item = Assert.Single(Lines(form).Items.Cast<ListViewItem>());
-            Assert.Equal("+0.35", item.Text);  // оценка
-            Assert.Equal("12", item.SubItems[1].Text);  // глубина
-            Assert.Equal("1. e4 e5 2. Nf3", item.SubItems[2].Text);  // вариант записан ходами, а не клетками
+            var item = Assert.Single(Rows(form));
+            Assert.Equal("+0.35", item.Score);  // оценка
+            Assert.Equal("12", item.Depth);  // глубина
+            Assert.Equal("1. e4 e5 2. Nf3", item.Line);  // вариант записан ходами, а не клетками
 
             var advice = Advice(form);
             Assert.Contains("Ход белых. Оценка: +0.35", advice);
             Assert.Contains("Лучший ход: e4.", advice);
             Assert.Contains("Главный вариант: 1. e4 e5 2. Nf3", advice);
 
-            var status = Field<ToolStripStatusLabel>(form, "_searchStatus").Text!;
+            var status = Field<TextBlock>(form, "_searchStatus").Text!;
             Assert.Contains("глубина 12/18", status);
             Assert.Contains($"{1.5:0.0} млн узлов", status);
             Assert.Contains($"{2.5:0.0} тыс. узлов/с", status);
@@ -85,14 +87,14 @@ public class MainFormAnalysisTests
             var arrow = Assert.Single(Arrows(form));
             Assert.Equal("e2e4", new Move(arrow.From, arrow.To).ToUci());  // стрелка показывает лучший ход
         });
-    }
+    });
 
-    [WinFormsFact(DisplayName = "Главное окно: варианты анализа идут по номерам, у главного своя стрелка")]
-    public void НесколькоВариантов()
+    [Fact(DisplayName = "Главное окно: варианты анализа идут по номерам, у главного своя стрелка")]
+    public Task НесколькоВариантов() => Ui.Run(() =>
     {
         WithSettingsFile(() =>
         {
-            using var form = new MainForm();
+            var form = new MainWindow();
             var engine = BeginAnalysis(form);
 
             // Движок присылает варианты вперемешку.
@@ -101,7 +103,7 @@ public class MainFormAnalysisTests
 
             var lines = Lines(form);
             string[] byNumber = ["+0.35", "+0.20"];
-            Assert.Equal(byNumber, lines.Items.Cast<ListViewItem>().Select(i => i.Text));
+            Assert.Equal(byNumber, Rows(form).Select(i => i.Score));
 
             // Главная стрелка рисуется последней — поверх остальных — и толще их.
             var arrows = Arrows(form);
@@ -113,37 +115,37 @@ public class MainFormAnalysisTests
             // Новая строка с тем же номером заменяет прежнюю, а не добавляется.
             Receive(form, engine, Line(2, -10, "g1f3"));
             string[] replaced = ["+0.35", "-0.10"];
-            Assert.Equal(replaced, lines.Items.Cast<ListViewItem>().Select(i => i.Text));
+            Assert.Equal(replaced, Rows(form).Select(i => i.Score));
         });
-    }
+    });
 
-    [WinFormsFact(DisplayName = "Главное окно: чужие и запоздавшие строки анализа не показываются")]
-    public void ЧужиеСтроки()
+    [Fact(DisplayName = "Главное окно: чужие и запоздавшие строки анализа не показываются")]
+    public Task ЧужиеСтроки() => Ui.Run(() =>
     {
         WithSettingsFile(() =>
         {
-            using var form = new MainForm();
+            var form = new MainWindow();
             var engine = BeginAnalysis(form);
             var lines = Lines(form);
 
             // Строка прежнего движка, дошедшая после перезапуска.
             using (var stranger = new UciEngine()) Receive(form, stranger, Line(1, 35, "e2e4"));
-            Assert.Empty(lines.Items);
+            Assert.Empty(Rows(form));
 
             // Строка другого поиска: та же сторона на ходу, ход легален, но оценка чужая.
             var late = Line(1, 35, "e2e4");
             late.SearchId = SearchId - 1;
             Receive(form, engine, late);
-            Assert.Empty(lines.Items);
+            Assert.Empty(Rows(form));
 
             Receive(form, engine, Line(1, 35));  // без варианта показывать нечего
             Receive(form, engine, Line(1, 35, "e7e5"));  // ход не из этой позиции
-            Assert.Empty(lines.Items);
+            Assert.Empty(Rows(form));
 
             // Пока движок ищет ход соперника, его строки — не анализ.
             SetField(form, "_engineBusyWithMove", true);
             Receive(form, engine, Line(1, 35, "e2e4"));
-            Assert.Empty(lines.Items);
+            Assert.Empty(Rows(form));
             SetField(form, "_engineBusyWithMove", false);
 
             // Анализ не идёт вовсе — нулевой номер поиска своим не считается.
@@ -151,54 +153,54 @@ public class MainFormAnalysisTests
             var stray = Line(1, 35, "e2e4");
             stray.SearchId = 0;
             Receive(form, engine, stray);
-            Assert.Empty(lines.Items);
+            Assert.Empty(Rows(form));
 
             // Та же строка при идущем анализе проходит.
             BeginAnalysis(form);
             Receive(form, engine, Line(1, 35, "e2e4"));
-            Assert.Single(lines.Items);
+            Assert.Single(Rows(form));
         });
-    }
+    });
 
-    [WinFormsFact(DisplayName = "Главное окно: с выключенными подсказками анализ на экран не попадает")]
-    public void ПодсказкиВыключены()
+    [Fact(DisplayName = "Главное окно: с выключенными подсказками анализ на экран не попадает")]
+    public Task ПодсказкиВыключены() => Ui.Run(() =>
     {
         WithSettingsFile(() =>
         {
             new AppSettings { ShowEngineHints = false }.Save();
 
-            using var form = new MainForm();
+            var form = new MainWindow();
             var engine = BeginAnalysis(form);
             Receive(form, engine, Line(1, 35, "e2e4", "e7e5"));
 
-            Assert.Empty(Lines(form).Items);  // вариантов нет
+            Assert.Empty(Rows(form));  // вариантов нет
             Assert.Empty(Arrows(form));  // стрелок нет
             Assert.Equal(HintsOffText, Advice(form));  // и совет не появился
         });
-    }
+    });
 
-    [WinFormsFact(DisplayName = "Главное окно: стрелку лучшего хода можно выключить отдельно")]
-    public void СтрелкаВыключена()
+    [Fact(DisplayName = "Главное окно: стрелку лучшего хода можно выключить отдельно")]
+    public Task СтрелкаВыключена() => Ui.Run(() =>
     {
         WithSettingsFile(() =>
         {
             new AppSettings { ShowBestMoveArrow = false }.Save();
 
-            using var form = new MainForm();
+            var form = new MainWindow();
             var engine = BeginAnalysis(form);
             Receive(form, engine, Line(1, 35, "e2e4", "e7e5"));
 
-            Assert.Single(Lines(form).Items);  // варианты показаны
+            Assert.Single(Rows(form));  // варианты показаны
             Assert.Empty(Arrows(form));  // а стрелок нет
         });
-    }
+    });
 
-    [WinFormsFact(DisplayName = "Главное окно: совет называет цену сделанного хода")]
-    public void ЦенаСделанногоХода()
+    [Fact(DisplayName = "Главное окно: совет называет цену сделанного хода")]
+    public Task ЦенаСделанногоХода() => Ui.Run(() =>
     {
         WithSettingsFile(() =>
         {
-            using var form = new MainForm();
+            var form = new MainWindow();
             var game = Play(form, "e2e4");
 
             // Оценки разбора партии: до хода +0.30, после него −0.40 — ход стоил 70 сантипешек.
@@ -219,39 +221,36 @@ public class MainFormAnalysisTests
             Receive(form, engine, Line(1, 40, "e7e5", "g1f3"));
             Assert.DoesNotContain("уступает", Advice(form));
         });
-    }
+    });
 
-    [WinFormsFact(DisplayName = "Главное окно: двойной щелчок по строке анализа делает её первый ход")]
-    public void ДвойнойЩелчокПоВарианту()
+    [Fact(DisplayName = "Главное окно: двойной щелчок по строке анализа делает её первый ход")]
+    public Task ДвойнойЩелчокПоВарианту() => Ui.Run(() =>
     {
         WithSettingsFile(() =>
         {
-            using var form = new MainForm();
+            var form = new MainWindow();
             var game = GameOf(form);
             var engine = BeginAnalysis(form);
             Receive(form, engine, Line(1, 35, "e2e4", "e7e5"));
             var lines = Lines(form);
 
-            // Выбор строки хранит сам системный список, поэтому ему нужен дескриптор окна.
-            // Окно при этом не показывается.
-            _ = lines.Handle;
 
             Call(form, "OnEngineLineDoubleClick", lines, EventArgs.Empty);
             Assert.True(game.Current.IsRoot, "без выбранной строки хода нет");
 
-            lines.Items[0].Selected = true;
+            lines.SelectedIndex = 0;
             Call(form, "OnEngineLineDoubleClick", lines, EventArgs.Empty);
             Assert.Equal("e2e4", game.Current.Move.ToUci());  // сделан первый ход варианта
-            Assert.Empty(lines.Items);  // позиция сменилась — прежние варианты убраны
+            Assert.Empty(Rows(form));  // позиция сменилась — прежние варианты убраны
         });
-    }
+    });
 
-    [WinFormsFact(DisplayName = "Главное окно: разбор расставляет знаки по потере оценки")]
-    public void ЗнакиРазбора()
+    [Fact(DisplayName = "Главное окно: разбор расставляет знаки по потере оценки")]
+    public Task ЗнакиРазбора() => Ui.Run(() =>
     {
         WithSettingsFile(() =>
         {
-            using var form = new MainForm();
+            var form = new MainWindow();
 
             var game = new Game();
             foreach (var san in new[] { "e4", "e5", "Nf3", "Nc6", "Bb5", "a6" })
@@ -292,7 +291,7 @@ public class MainFormAnalysisTests
             Assert.Equal("??", line[1].Glyph);
             Assert.Equal("!", line[2].Glyph);
         });
-    }
+    });
 
     [Fact(DisplayName = "Главное окно: большие числа в строке состояния сокращаются")]
     public void СокращениеЧисел()

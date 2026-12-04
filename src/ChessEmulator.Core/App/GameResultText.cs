@@ -1,6 +1,6 @@
 using ChessEmulator.Chess;
 
-namespace ChessEmulator.UI;
+namespace ChessEmulator.App;
 
 /// <summary>
 /// Формулировки результата партии. Одно место на всю программу: строка состояния
@@ -67,27 +67,5 @@ internal static class GameResultText
         _ => position.IsInCheck()
             ? position.SideToMove == PieceColor.White ? "Шах белому королю" : "Шах чёрному королю"
             : position.SideToMove == PieceColor.White ? "Ход белых" : "Ход чёрных"
-    };
-
-    /// <summary>
-    /// Цвет надписи в строке состояния. Тёмная полоса внизу окна не терпит цвета плашки
-    /// (белая плашка на ней сливается, чёрная пропадает), поэтому у всякого финала
-    /// он один — янтарный: «партия окончена, смотрите на доску».
-    /// </summary>
-    public static Color StatusColor(GameResultState state) =>
-        IsFinished(state) ? Color.FromArgb(220, 180, 90) : Color.Gainsboro;
-
-    /// <summary>
-    /// Оформление плашки: цвет самой плашки показывает, кто выиграл, — белая у белых,
-    /// почти чёрная у чёрных, тёмная с янтарной каймой у ничьей.
-    /// </summary>
-    public static BoardBannerStyle BannerStyle(GameResultState state) => state switch
-    {
-        GameResultState.WhiteWins => new BoardBannerStyle(
-            Color.FromArgb(237, 233, 224), Color.FromArgb(30, 30, 32), Color.FromArgb(140, 105, 70)),
-        GameResultState.BlackWins => new BoardBannerStyle(
-            Color.FromArgb(26, 26, 28), Color.FromArgb(235, 235, 238), Color.FromArgb(190, 190, 196)),
-        _ => new BoardBannerStyle(
-            Color.FromArgb(34, 34, 38), Color.FromArgb(235, 235, 238), Color.FromArgb(220, 180, 90))
     };
 }

@@ -1,4 +1,7 @@
 using ChessEmulator.Chess;
+using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Media;
 using Xunit;
 using ChessEmulator.UI;
 
@@ -14,7 +17,7 @@ public class BoardControlTests
 
     private static BoardControl NewBoard(string? fen = null, bool flipped = false)
     {
-        var board = new BoardControl { ClientSize = ControlSize, Flipped = flipped };
+        var board = UiHarness.Sized(new BoardControl { Flipped = flipped }, ControlSize);
         if (fen != null) board.Position = Position.FromFen(fen);
         return board;
     }
@@ -28,12 +31,12 @@ public class BoardControlTests
         return new Point(Origin.X + col * Square + Square / 2, Origin.Y + row * Square + Square / 2);
     }
 
-    [WinFormsFact(DisplayName = "Доска: попадание по клеткам")]
-    public void Geometry()
+    [Fact(DisplayName = "Доска: попадание по клеткам")]
+    public Task Geometry() => Ui.Run(() =>
     {
         foreach (var flipped in new[] { false, true })
         {
-            using var board = NewBoard(Position.StartFen, flipped);
+            var board = NewBoard(Position.StartFen, flipped);
             board.Mode = BoardMode.Edit;
             var last = Sq.None;
             board.EditSquareClicked += (_, e) => last = e.Square;
@@ -63,13 +66,13 @@ public class BoardControlTests
             UiHarness.Click(board, new Point(Origin.X + Square * 8 + 10, 10));
             Assert.Equal(Sq.None, last);  // щелчок правее доски
         }
-    }
+    });
 
-    [WinFormsFact(DisplayName = "Доска: режим редактирования")]
-    public void Editing()
+    [Fact(DisplayName = "Доска: режим редактирования")]
+    public Task Editing() => Ui.Run(() =>
     {
-        using var board = NewBoard(Position.StartFen);
-        var clicks = new List<(int Square, MouseButtons Button)>();
+        var board = NewBoard(Position.StartFen);
+        var clicks = new List<(int Square, MouseButton Button)>();
         var drags = new List<(int From, int To)>();
         board.EditSquareClicked += (_, e) => clicks.Add((e.Square, e.Button));
         board.EditPieceDragged += (_, e) => drags.Add((e.From, e.To));
@@ -82,11 +85,11 @@ public class BoardControlTests
         UiHarness.Click(board, Center(Sq.Parse("d4"), false));
         Assert.Single(clicks);  // левый щелчок пришёл
         Assert.Equal("d4", Sq.Name(clicks[0].Square));  // клетка щелчка
-        Assert.Equal(MouseButtons.Left, clicks[0].Button);  // кнопка щелчка
+        Assert.Equal(MouseButton.Left, clicks[0].Button);  // кнопка щелчка
 
-        UiHarness.Click(board, Center(Sq.Parse("e7"), false), MouseButtons.Right);
+        UiHarness.Click(board, Center(Sq.Parse("e7"), false), MouseButton.Right);
         Assert.Equal(2, clicks.Count);  // правый щелчок пришёл
-        Assert.Equal(MouseButtons.Right, clicks[1].Button);  // кнопка правого щелчка
+        Assert.Equal(MouseButton.Right, clicks[1].Button);  // кнопка правого щелчка
         Assert.Equal("e7", Sq.Name(clicks[1].Square));  // клетка правого щелчка
 
         // Перетаскивание фигуры
@@ -121,12 +124,12 @@ public class BoardControlTests
         Assert.True(board.EditBrush.IsEmpty, "кисть по умолчанию пуста");
         board.EditBrush = new Piece(PieceColor.Black, PieceType.Queen);
         Assert.Equal("q", board.EditBrush.ToFenChar().ToString());  // кисть запоминается
-    }
+    });
 
-    [WinFormsFact(DisplayName = "Доска: ходы мышью")]
-    public void Playing()
+    [Fact(DisplayName = "Доска: ходы мышью")]
+    public Task Playing() => Ui.Run(() =>
     {
-        using var board = NewBoard(Position.StartFen);
+        var board = NewBoard(Position.StartFen);
         var moves = new List<Move>();
         board.MoveMade += (_, e) => moves.Add(e.Move);
 
@@ -155,7 +158,7 @@ public class BoardControlTests
 
         // Правая кнопка снимает выделение
         UiHarness.Click(board, Center(Sq.Parse("e2"), false));
-        UiHarness.Click(board, Center(Sq.Parse("a1"), false), MouseButtons.Right);
+        UiHarness.Click(board, Center(Sq.Parse("a1"), false), MouseButton.Right);
         UiHarness.Click(board, Center(Sq.Parse("e4"), false));
         Assert.Empty(moves);  // после снятия выделения хода нет
 
@@ -167,23 +170,29 @@ public class BoardControlTests
         board.InteractionEnabled = true;
 
         // Превращение пешки
-        using var promo = NewBoard("8/P6k/8/8/8/8/8/4K3 w - - 0 1");
+        var promo = NewBoard("8/P6k/8/8/8/8/8/4K3 w - - 0 1");
         var promoted = new List<Move>();
         var asked = 0;
         promo.MoveMade += (_, e) => promoted.Add(e.Move);
-        promo.PromotionNeeded += (_, e) => { asked++; e.Selected = PieceType.Rook; };
+        PieceColor? askedFor = null;
+        promo.PromotionPicker = color =>
+        {
+            asked++;
+            askedFor = color;
+            return Task.FromResult<PieceType?>(PieceType.Rook);
+        };
 
         UiHarness.Click(promo, Center(Sq.Parse("a7"), false));
         UiHarness.Click(promo, Center(Sq.Parse("a8"), false));
         Assert.Equal(1, asked);  // спросили про превращение
         Assert.Single(promoted);  // ход с превращением сделан
         Assert.Equal("a7a8r", promoted[0].ToUci());  // выбрана ладья
-        Assert.Equal(PieceColor.White, new PromotionEventArgs(PieceColor.White).Color);  // цвет в запросе
+        Assert.Equal(PieceColor.White, askedFor);  // цвет в запросе
 
         // Отказ от превращения отменяет ход
-        using var cancelled = NewBoard("8/P6k/8/8/8/8/8/4K3 w - - 0 1");
+        var cancelled = NewBoard("8/P6k/8/8/8/8/8/4K3 w - - 0 1");
         var moveAfterCancel = false;
-        cancelled.PromotionNeeded += (_, e) => e.Cancelled = true;
+        cancelled.PromotionPicker = _ => Task.FromResult<PieceType?>(null);
         cancelled.MoveMade += (_, _) => moveAfterCancel = true;
         UiHarness.Click(cancelled, Center(Sq.Parse("a7"), false));
         UiHarness.Click(cancelled, Center(Sq.Parse("a8"), false));
@@ -202,16 +211,16 @@ public class BoardControlTests
         board.Mode = BoardMode.Play;
         UiHarness.Click(board, Center(Sq.Parse("e4"), false));
         Assert.Empty(moves);  // после смены режима выделение снято
-    }
+    });
 
-    [WinFormsFact(DisplayName = "Доска: отрисовка")]
-    public void Drawing()
+    [Fact(DisplayName = "Доска: отрисовка")]
+    public Task Drawing() => Ui.Run(() =>
     {
-        using var start = NewBoard(Position.StartFen);
-        using var empty = NewBoard("8/8/8/8/8/8/8/8 w - - 0 1");
+        var start = NewBoard(Position.StartFen);
+        var empty = NewBoard("8/8/8/8/8/8/8/8 w - - 0 1");
 
-        using var startImage = UiHarness.Render(start);
-        using var emptyImage = UiHarness.Render(empty);
+        var startImage = UiHarness.Render(start);
+        var emptyImage = UiHarness.Render(empty);
 
         Assert.Equal(ControlSize, startImage.Size);  // картинка по размеру контрола
         Assert.True(UiHarness.Difference(startImage, emptyImage) > 5000, "фигуры нарисованы");
@@ -222,69 +231,69 @@ public class BoardControlTests
         Assert.True(UiHarness.Difference(startImage, emptyImage, e1) > 200, "на e1 нарисован король");
         Assert.Equal(0, UiHarness.Difference(startImage, emptyImage, e4));  // на e4 пусто
 
-        using var flipped = NewBoard(Position.StartFen, flipped: true);
-        using var flippedImage = UiHarness.Render(flipped);
+        var flipped = NewBoard(Position.StartFen, flipped: true);
+        var flippedImage = UiHarness.Render(flipped);
         Assert.True(UiHarness.Difference(startImage, flippedImage) > 5000, "перевёрнутая доска выглядит иначе");
 
         // Подсветка последнего хода
-        using var highlighted = NewBoard(Position.StartFen);
+        var highlighted = NewBoard(Position.StartFen);
         highlighted.LastMove = Move.FromUci("e2e4");
-        using var highlightedImage = UiHarness.Render(highlighted);
+        var highlightedImage = UiHarness.Render(highlighted);
         Assert.True(UiHarness.Difference(startImage, highlightedImage) > 100, "последний ход подсвечен");
 
         // Стрелки
-        using var arrows = NewBoard(Position.StartFen);
-        arrows.SetArrows([new BoardArrow(Sq.Parse("e2"), Sq.Parse("e4"), Color.LimeGreen)]);
-        using var arrowImage = UiHarness.Render(arrows);
+        var arrows = NewBoard(Position.StartFen);
+        arrows.SetArrows([new BoardArrow(Sq.Parse("e2"), Sq.Parse("e4"), Colors.LimeGreen)]);
+        var arrowImage = UiHarness.Render(arrows);
         Assert.True(UiHarness.Difference(startImage, arrowImage) > 500, "стрелка нарисована");
 
         arrows.ClearArrows();
-        using var withoutArrows = UiHarness.Render(arrows);
+        var withoutArrows = UiHarness.Render(arrows);
         // после очистки стрелок картинка прежняя
         Assert.Equal(0, UiHarness.Difference(startImage, withoutArrows));
 
         // Координаты
-        using var noCoordinates = NewBoard(Position.StartFen);
+        var noCoordinates = NewBoard(Position.StartFen);
         noCoordinates.ShowCoordinates = false;
-        using var noCoordinatesImage = UiHarness.Render(noCoordinates);
+        var noCoordinatesImage = UiHarness.Render(noCoordinates);
         Assert.True(UiHarness.Difference(startImage, noCoordinatesImage) > 50, "координаты можно убрать");
 
         // Рамка редактора
-        using var editing = NewBoard(Position.StartFen);
+        var editing = NewBoard(Position.StartFen);
         editing.Mode = BoardMode.Edit;
-        using var editingImage = UiHarness.Render(editing);
+        var editingImage = UiHarness.Render(editing);
         Assert.True(UiHarness.Difference(startImage, editingImage) > 100, "в режиме редактора доска обведена рамкой");
 
         // Шах подсвечивается: сравниваем именно клетку короля, ладья стоит в другом месте
-        using var check = NewBoard("4k3/8/8/8/8/8/8/4R1K1 b - - 0 1");
-        using var checkImage = UiHarness.Render(check);
-        using var noCheck = NewBoard("4k3/8/8/8/8/8/8/5RK1 b - - 0 1");
-        using var noCheckImage = UiHarness.Render(noCheck);
+        var check = NewBoard("4k3/8/8/8/8/8/8/4R1K1 b - - 0 1");
+        var checkImage = UiHarness.Render(check);
+        var noCheck = NewBoard("4k3/8/8/8/8/8/8/5RK1 b - - 0 1");
+        var noCheckImage = UiHarness.Render(noCheck);
         var e8 = new Rectangle(Center(Sq.Parse("e8"), false).X - 25, Center(Sq.Parse("e8"), false).Y - 25, 50, 50);
         Assert.True(UiHarness.Difference(checkImage, noCheckImage, e8) > 200, "клетка короля под шахом окрашена");
 
         // крошечная доска рисуется без ошибок
         Assert.Null(Record.Exception(() =>
         {
-            using var tiny = new BoardControl { ClientSize = new Size(64, 64) };
-            using var image = UiHarness.Render(tiny);
+            var tiny = UiHarness.Sized(new BoardControl(), 64, 64);
+            var image = UiHarness.Render(tiny);
         }));
-    }
+    });
 
-    [WinFormsFact(DisplayName = "Доска: плашка с результатом")]
-    public void ResultBanner()
+    [Fact(DisplayName = "Доска: плашка с результатом")]
+    public Task ResultBanner() => Ui.Run(() =>
     {
         var boardRect = new Rectangle(Origin.X, Origin.Y, Square * 8, Square * 8);
         var band = new Rectangle(Origin.X, Origin.Y + Square * 3, Square * 8, Square * 2);
-        var style = new BoardBannerStyle(Color.FromArgb(26, 26, 28), Color.Gainsboro, Color.FromArgb(190, 190, 196));
+        var style = new BoardBannerStyle(Color.FromRgb(26, 26, 28), Colors.Gainsboro, Color.FromRgb(190, 190, 196));
 
-        using var board = NewBoard(Position.StartFen);
+        var board = NewBoard(Position.StartFen);
         Assert.False(board.HasResultBanner);
-        using var plain = UiHarness.Render(board);
+        var plain = UiHarness.Render(board);
 
         board.ShowResultBanner("МАТ · ПОБЕДА ЧЁРНЫХ", "0–1", style);
         Assert.True(board.HasResultBanner, "плашка показана");
-        using var withBanner = UiHarness.Render(board);
+        var withBanner = UiHarness.Render(board);
         Assert.True(UiHarness.Difference(plain, withBanner, band) > 5000, "плашка закрывает середину доски");
 
         // Всё нарисованное осталось внутри доски
@@ -297,55 +306,55 @@ public class BoardControlTests
 
         // Повторный показ того же результата ничего не меняет
         board.ShowResultBanner("МАТ · ПОБЕДА ЧЁРНЫХ", "0–1", style);
-        using var again = UiHarness.Render(board);
+        var again = UiHarness.Render(board);
         Assert.Equal(0, UiHarness.Difference(withBanner, again));
 
         // Другой результат выглядит иначе
         board.ShowResultBanner("НИЧЬЯ · ПАТ", "½–½", new BoardBannerStyle(
-            Color.FromArgb(34, 34, 38), Color.Gainsboro, Color.FromArgb(220, 180, 90)));
-        using var draw = UiHarness.Render(board);
+            Color.FromRgb(34, 34, 38), Colors.Gainsboro, Color.FromRgb(220, 180, 90)));
+        var draw = UiHarness.Render(board);
         Assert.True(UiHarness.Difference(withBanner, draw) > 1000, "у ничьей своя плашка");
 
         board.ClearResultBanner();
         Assert.False(board.HasResultBanner);
-        using var cleared = UiHarness.Render(board);
+        var cleared = UiHarness.Render(board);
         Assert.Equal(0, UiHarness.Difference(plain, cleared));  // после снятия плашки картинка прежняя
 
         // Длинный заголовок ужимается и тоже остаётся внутри доски
         board.ShowResultBanner("НИЧЬЯ · НЕДОСТАТОЧНО МАТЕРИАЛА", "½–½", style);
-        using var longHeadline = UiHarness.Render(board);
+        var longHeadline = UiHarness.Render(board);
         Assert.Equal(UiHarness.Difference(plain, longHeadline), UiHarness.Difference(plain, longHeadline, boardRect));
 
         // Крошечная доска с плашкой рисуется без ошибок
         Assert.Null(Record.Exception(() =>
         {
-            using var tiny = new BoardControl { ClientSize = new Size(64, 64) };
+            var tiny = UiHarness.Sized(new BoardControl(), 64, 64);
             tiny.ShowResultBanner("НИЧЬЯ · ТРОЕКРАТНОЕ ПОВТОРЕНИЕ", "½–½", style);
-            using var image = UiHarness.Render(tiny);
-            Assert.True(new Rectangle(0, 0, 64, 64).Contains(UiHarness.InkBounds(image, tiny.BackColor)),
+            var image = UiHarness.Render(tiny);
+            Assert.True(new Rectangle(0, 0, 64, 64).Contains(UiHarness.InkBounds(image, BoardControl.BackColor)),
                 "плашка не вылезает за контрол");
         }));
-    }
+    });
 
-    [WinFormsFact(DisplayName = "Доска: плашка гаснет от щелчка")]
-    public void ResultBannerDismiss()
+    [Fact(DisplayName = "Доска: плашка гаснет от щелчка")]
+    public Task ResultBannerDismiss() => Ui.Run(() =>
     {
-        var style = new BoardBannerStyle(Color.FromArgb(26, 26, 28), Color.Gainsboro, Color.FromArgb(190, 190, 196));
+        var style = new BoardBannerStyle(Color.FromRgb(26, 26, 28), Colors.Gainsboro, Color.FromRgb(190, 190, 196));
 
-        using var board = NewBoard(Position.StartFen);
+        var board = NewBoard(Position.StartFen);
         var dismissed = 0;
         board.ResultBannerDismissed += (_, _) => dismissed++;
         var moves = new List<Move>();
         board.MoveMade += (_, e) => moves.Add(e.Move);
 
-        using var plain = UiHarness.Render(board);
+        var plain = UiHarness.Render(board);
         board.ShowResultBanner("МАТ · ПОБЕДА БЕЛЫХ", "1–0", style);
 
         // Щелчок по пустой клетке только гасит плашку — доска возвращается в прежний вид
         UiHarness.Click(board, Center(Sq.Parse("e5"), false));
         Assert.Equal(1, dismissed);
         Assert.False(board.HasResultBanner, "щелчок убирает плашку");
-        using var cleared = UiHarness.Render(board);
+        var cleared = UiHarness.Render(board);
         Assert.Equal(0, UiHarness.Difference(plain, cleared));
 
         UiHarness.Click(board, Center(Sq.Parse("e5"), false));
@@ -364,5 +373,5 @@ public class BoardControlTests
         board.Mode = BoardMode.Edit;
         Assert.False(board.HasResultBanner, "в редакторе плашки нет");
         Assert.Equal(2, dismissed);
-    }
+    });
 }

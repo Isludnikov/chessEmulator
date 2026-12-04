@@ -31,7 +31,7 @@ public sealed class RealStockfishTests
     public async Task НоваяПартияИНастройкиВоВремяАнализа()
     {
         var path = RealEnginePath;
-        Assert.SkipWhen(path is null, "Настоящий движок не найден (engine/stockfish.exe).");
+        Assert.SkipWhen(path is null, "Настоящий движок не найден (папка engine или PATH).");
 
         using var engine = new UciEngine();
         await engine.StartAsync(path, TestContext.Current.CancellationToken);
@@ -67,7 +67,7 @@ public sealed class RealStockfishTests
     public async Task ОслаблениеЖивётОдинХод()
     {
         var path = RealEnginePath;
-        Assert.SkipWhen(path is null, "Настоящий движок не найден (engine/stockfish.exe).");
+        Assert.SkipWhen(path is null, "Настоящий движок не найден (папка engine или PATH).");
 
         var sent = new List<string>();
         using var engine = new UciEngine();
@@ -94,7 +94,7 @@ public sealed class RealStockfishTests
 
         lock (sent) sent.Clear();
 
-        // Ровно то, что делает MainForm.SearchOpponentMoveAsync на ход соперника.
+        // Ровно то, что делает MainWindow.SearchOpponentMoveAsync на ход соперника.
         await engine.ApplyOptionsAsync(Difficulty.OpponentOptions(profile, eloOption),
             TestContext.Current.CancellationToken).WaitAsync(Limit, TestContext.Current.CancellationToken);
         var move = await engine.GoAsync(Position.StartFen, null,

@@ -1,4 +1,10 @@
-using System.Drawing.Drawing2D;
+using System.Globalization;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Media;
+using Avalonia.Media.Immutable;
+using Avalonia.Threading;
+using ChessEmulator.Engine;
 
 namespace ChessEmulator.UI;
 
@@ -8,30 +14,39 @@ public sealed class EvalBar : Control
     private double _target = 0.5;
     private double _shown = 0.5;
     private string _text = "0.00";
-    private readonly System.Windows.Forms.Timer _animation;
+    private readonly DispatcherTimer _animation;
+
+    private static readonly IBrush BlackPart = new ImmutableSolidColorBrush(Color.FromRgb(48, 48, 52));
+    private static readonly IBrush WhitePart = new ImmutableSolidColorBrush(Color.FromRgb(238, 238, 238));
+    private static readonly IPen MidLine = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromArgb(90, 150, 150, 160)));
+    private static readonly IBrush TextOnWhite = new ImmutableSolidColorBrush(Color.FromRgb(40, 40, 42));
+    private static readonly IBrush TextOnBlack = new ImmutableSolidColorBrush(Colors.Gainsboro);
+    private static readonly Typeface BoldFace = new(FontFamily.Default, FontStyle.Normal, FontWeight.Bold);
 
     public EvalBar()
     {
-        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer |
-                 ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
         Width = 28;
-        BackColor = Color.FromArgb(32, 32, 34);
+        ClipToBounds = true;
 
-        _animation = new System.Windows.Forms.Timer { Interval = 16 };
+        _animation = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
         _animation.Tick += (_, _) =>
         {
             var delta = _target - _shown;
-            if (Math.Abs(delta) < 0.002)
-            {
-                _shown = _target;
-                _animation.Stop();
-            }
-            else
-            {
-                _shown += delta * 0.25;
-            }
-            Invalidate();
+            if (Math.Abs(delta) < 0.002) FinishAnimation();
+            else _shown += delta * 0.25;
+            InvalidateVisual();
         };
+    }
+
+    /// <summary>Подпись шкалы: «+0.37», «#3», «—».</summary>
+    internal string Caption => _text;
+
+    /// <summary>Доводит шкалу до целевого положения сразу, без плавного движения.</summary>
+    internal void FinishAnimation()
+    {
+        _shown = _target;
+        _animation.Stop();
+        InvalidateVisual();
     }
 
     /// <summary>Оценка в сантипешках с точки зрения белых.</summary>
@@ -48,7 +63,7 @@ public sealed class EvalBar : Control
             var pawns = centipawns.Value / 100.0;
             // Сигмоида: перевес в 4 пешки ≈ 90 % шкалы.
             _target = 1.0 / (1.0 + Math.Exp(-pawns * 0.55));
-            _text = Engine.EngineInfo.FormatPawns(centipawns.Value);
+            _text = EngineInfo.FormatPawns(centipawns.Value);
         }
         else
         {
@@ -56,43 +71,35 @@ public sealed class EvalBar : Control
             _text = "—";
         }
 
-        if (!_animation.Enabled) _animation.Start();
-        Invalidate();
+        if (!_animation.IsEnabled) _animation.Start();
+        InvalidateVisual();
     }
 
     public void Clear() => SetEvaluation(null, null);
 
-    protected override void OnPaint(PaintEventArgs e)
+    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
-        var g = e.Graphics;
-        g.SmoothingMode = SmoothingMode.AntiAlias;
-        g.Clear(BackColor);
-
-        var h = ClientSize.Height;
-        var w = ClientSize.Width;
-        var whiteHeight = (int)Math.Round(h * Math.Clamp(_shown, 0, 1));
-
-        using (var black = new SolidBrush(Color.FromArgb(48, 48, 52)))
-            g.FillRectangle(black, 0, 0, w, h - whiteHeight);
-        using (var white = new SolidBrush(Color.FromArgb(238, 238, 238)))
-            g.FillRectangle(white, 0, h - whiteHeight, w, whiteHeight);
-
-        using (var mid = new Pen(Color.FromArgb(90, 150, 150, 160), 1))
-            g.DrawLine(mid, 0, h / 2f, w, h / 2f);
-
-        using var font = new Font("Segoe UI", 7.5f, FontStyle.Bold);
-        using var format = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-        var whiteAhead = _shown >= 0.5;
-        var textRect = whiteAhead
-            ? new RectangleF(0, h - 18, w, 16)
-            : new RectangleF(0, 2, w, 16);
-        using var brush = new SolidBrush(whiteAhead ? Color.FromArgb(40, 40, 42) : Color.Gainsboro);
-        g.DrawString(_text, font, brush, textRect, format);
+        base.OnDetachedFromVisualTree(e);
+        // Таймер держит контрол живым: без окна двигать шкалу незачем.
+        FinishAnimation();
     }
 
-    protected override void Dispose(bool disposing)
+    public override void Render(DrawingContext g)
     {
-        if (disposing) _animation.Dispose();
-        base.Dispose(disposing);
+        var h = Bounds.Height;
+        var w = Bounds.Width;
+        var whiteHeight = Math.Round(h * Math.Clamp(_shown, 0, 1));
+
+        g.FillRectangle(BlackPart, new Rect(0, 0, w, h - whiteHeight));
+        g.FillRectangle(WhitePart, new Rect(0, h - whiteHeight, w, whiteHeight));
+
+        var middle = Math.Floor(h / 2) + 0.5;
+        g.DrawLine(MidLine, new Point(0, middle), new Point(w, middle));
+
+        var whiteAhead = _shown >= 0.5;
+        var text = new FormattedText(_text, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight,
+            BoldFace, 10, whiteAhead ? TextOnWhite : TextOnBlack);
+        var top = whiteAhead ? h - 18 : 2;
+        g.DrawText(text, new Point((w - text.Width) / 2, top + (16 - text.Height) / 2));
     }
 }

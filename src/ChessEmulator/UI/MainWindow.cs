@@ -1,11 +1,26 @@
 using System.Text;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
+using Avalonia.Controls.Templates;
+using Avalonia.Input;
+using Avalonia.Interactivity;
+using Avalonia.Layout;
+using Avalonia.Media;
+using Avalonia.Styling;
 using ChessEmulator.App;
 using ChessEmulator.Chess;
 using ChessEmulator.Engine;
+// У окна есть собственное свойство Position (место на экране), поэтому позицию на доске
+// называем явно.
+using ChessPosition = ChessEmulator.Chess.Position;
 
 namespace ChessEmulator.UI;
 
-public sealed class MainForm : Form
+/// <summary>Строка списка вариантов движка.</summary>
+internal sealed record EngineLineRow(string Score, string Depth, string Line, EngineInfo Info, bool Best);
+
+public sealed class MainWindow : Window
 {
     // Значения совпадают с индексами _playModeBox (см. CurrentMode), поэтому Analysis нужен,
     // хотя по имени нигде не упоминается.
@@ -18,19 +33,20 @@ public sealed class MainForm : Form
     }
 
     private readonly AppSettings _settings;
+    private readonly IUserDialogs _dialogs;
     private Game _game;
     private UciEngine _engine = new();
 
     private readonly BoardControl _board = new();
     private readonly EvalBar _evalBar = new();
     private readonly MoveListView _moveList = new();
-    private readonly ListView _linesView = new();
-    private readonly RichTextBox _adviceBox = new();
+    private readonly ListBox _linesView = new();
+    private readonly SelectableTextBlock _adviceBox = new();
     private readonly TextBox _fenBox = new();
     private readonly TextBox _commentBox = new();
     private readonly ComboBox _playModeBox = new();
     private readonly ComboBox _difficultyBox = new();
-    private readonly Label _difficultyHint = new();
+    private readonly TextBlock _difficultyHint = new();
     private readonly Button _hintButton = new();
     private readonly Button _playBestButton = new();
 
@@ -40,32 +56,39 @@ public sealed class MainForm : Form
     /// </summary>
     private readonly Random _random = new();
 
-    private readonly StatusStrip _statusStrip = new();
-    private readonly ToolStripStatusLabel _engineStatus = new();
-    private readonly ToolStripStatusLabel _searchStatus = new();
-    private readonly ToolStripStatusLabel _opponentStatus = new();
-    private readonly ToolStripStatusLabel _resultStatus = new();
-    private readonly ToolStripProgressBar _progress = new();
+    private readonly TextBlock _engineStatus = StatusCell();
+    private readonly TextBlock _searchStatus = StatusCell();
+    private readonly TextBlock _opponentStatus = StatusCell();
+    private readonly TextBlock _resultStatus = StatusCell();
+    private readonly ProgressBar _progress = new();
 
-    private ToolStripMenuItem _analysisMenuItem = null!;
-    private ToolStripButton _analysisButton = null!;
-    private ToolStripMenuItem _engineHintsMenuItem = null!;
-    private ToolStripMenuItem _arrowMenuItem = null!;
+    private MenuItem _analysisMenuItem = null!;
+    private ToggleButton _analysisButton = null!;
+    private MenuItem _engineHintsMenuItem = null!;
+    private MenuItem _arrowMenuItem = null!;
 
     /// <summary>Чем объясняем пустую панель советов, когда подсказки выключены.</summary>
     private const string HintsOffText = "Подсказки движка выключены (H включает).";
 
+    /// <summary>Клавиша команд меню: Cmd в macOS, Ctrl в остальных системах.</summary>
+    private static readonly KeyModifiers CommandKey =
+        OperatingSystem.IsMacOS() ? KeyModifiers.Meta : KeyModifiers.Control;
+
     // Редактор позиции
     private readonly PositionEditorPanel _editorPanel = new();
-    private SplitContainer _rightSplit = null!;
+    private const double EditorMinHeight = 480;
+    private Grid _rightGrid = null!;
     private Control _enginePanel = null!;
-    private FlowLayoutPanel _navPanel = null!;
-    private ToolStrip _toolStrip = null!;
-    private ToolStripButton _editButton = null!;
-    private ToolStripMenuItem _fileMenu = null!;
-    private ToolStripMenuItem _engineMenu = null!;
+    private Control _editorHost = null!;
+    private Control _linesHeader = null!;
+    private StackPanel _navPanel = null!;
+    private StackPanel _toolBar = null!;
+    private Button _editButton = null!;
+    private MenuItem _fileMenu = null!;
+    private MenuItem _engineMenu = null!;
     private bool _editing;
-    private int _savedSplitterDistance;
+    private bool _confirmingEdit;
+    private (GridLength Top, GridLength Bottom)? _savedRows;
 
     /// <summary>Узел, на котором плашку с результатом закрыли вручную: туда её не возвращаем.</summary>
     private MoveNode? _bannerDismissedFor;
@@ -89,7 +112,7 @@ public sealed class MainForm : Form
     private CancellationTokenSource? _gameAnalysisCts;
     private bool _suppressCommentEvents;
     private readonly UciLog _uciLog = new();
-    private UciLogForm? _uciLogForm;
+    private UciLogWindow? _uciLogWindow;
     private bool _restartingEngine;
     private DateTime _lastEngineRestartUtc = DateTime.MinValue;
 
@@ -103,515 +126,541 @@ public sealed class MainForm : Form
     private string? _engineLimitFen;
     private string? _engineLimit;
 
-    public MainForm(string? pgnPath = null)
+    public MainWindow() : this(null, null)
+    {
+    }
+
+    public MainWindow(string? pgnPath) : this(pgnPath, null)
+    {
+    }
+
+    /// <summary>Тесты подставляют свои диалоги, чтобы отвечать за пользователя.</summary>
+    internal MainWindow(string? pgnPath, IUserDialogs? dialogs)
     {
         _settings = AppSettings.Load();
+        _dialogs = dialogs ?? new WindowDialogs(this);
         _game = new Game();
 
-        Text = "Chess Emulator — анализ партий со Stockfish";
-        MinimumSize = new Size(1100, 720);
-        ClientSize = new Size(1500, 950);
-        StartPosition = FormStartPosition.CenterScreen;
-        BackColor = Color.FromArgb(30, 30, 32);
-        Font = new Font("Segoe UI", 9f);
-        KeyPreview = true;
+        Title = "Chess Emulator — анализ партий со Stockfish";
+        MinWidth = 1100;
+        MinHeight = 720;
+        Width = 1500;
+        Height = 950;
+        WindowStartupLocation = WindowStartupLocation.CenterScreen;
+        Background = Look.Window;
 
         BuildUi();
         WireEvents();
         ApplyEngineHints();
-
-        if (!string.IsNullOrEmpty(pgnPath) && ReadPgnFile(pgnPath) is { } startupGame)
-        {
-            _game = startupGame;
-            _moveList.Game = _game;
-        }
         RefreshAll();
 
-        Shown += async (_, _) => await AutoStartEngineAsync();
+        // Файл партии читаем уже в открытом окне: выбор партии и сообщения об ошибках —
+        // диалоги, а им нужен владелец на экране.
+        Opened += async (_, _) =>
+        {
+            if (!string.IsNullOrEmpty(pgnPath) && await ReadPgnFileAsync(pgnPath) is { } startupGame)
+            {
+                _game = startupGame;
+                _moveList.Game = _game;
+                RefreshAll(startAnalysis: false);
+            }
+            await AutoStartEngineAsync();
+        };
     }
 
     // ------------------------------------------------------------ Интерфейс
 
+    private static TextBlock StatusCell() => new()
+    {
+        Foreground = Look.Text,
+        VerticalAlignment = VerticalAlignment.Center,
+        TextTrimming = TextTrimming.CharacterEllipsis,
+        Margin = new Thickness(8, 3)
+    };
+
     private void BuildUi()
     {
         var menu = BuildMenu();
-        var toolStrip = BuildToolStrip();
-        BuildStatusStrip();
-
-        var split = new SplitContainer
-        {
-            Dock = DockStyle.Fill,
-            Orientation = Orientation.Vertical,
-            SplitterDistance = 760,
-            SplitterWidth = 6,
-            BackColor = Color.FromArgb(24, 24, 26)
-        };
+        var toolBar = BuildToolBar();
+        var statusBar = BuildStatusBar();
 
         // ---- левая часть: шкала оценки + доска
-        var boardHost = new TableLayoutPanel
+        var boardHost = new Grid
         {
-            Dock = DockStyle.Fill,
-            ColumnCount = 2,
-            RowCount = 1,
-            BackColor = Color.FromArgb(30, 30, 32),
-            Padding = new Padding(10)
+            ColumnDefinitions = new ColumnDefinitions("34,*"),
+            Background = Look.Window,
+            Margin = new Thickness(10)
         };
-        boardHost.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 34));
-        boardHost.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-
-        _evalBar.Dock = DockStyle.Fill;
-        _evalBar.Margin = new Padding(0, 0, 8, 0);
-        _board.Dock = DockStyle.Fill;
+        _evalBar.Margin = new Thickness(0, 0, 6, 0);
         _board.Flipped = _settings.BoardFlipped;
         _board.ShowCoordinates = _settings.ShowCoordinates;
         _board.ShowLegalMoveHints = _settings.ShowLegalMoveHints;
-
-        boardHost.Controls.Add(_evalBar, 0, 0);
-        boardHost.Controls.Add(_board, 1, 0);
-        split.Panel1.Controls.Add(boardHost);
+        Grid.SetColumn(_board, 1);
+        boardHost.Children.Add(_evalBar);
+        boardHost.Children.Add(_board);
 
         // ---- правая часть: движок сверху, запись партии снизу
-        var rightSplit = new SplitContainer
-        {
-            Dock = DockStyle.Fill,
-            Orientation = Orientation.Horizontal,
-            SplitterWidth = 6,
-            BackColor = Color.FromArgb(24, 24, 26)
-        };
-        _rightSplit = rightSplit;
+        _rightGrid = new Grid { RowDefinitions = new RowDefinitions("52*,6,48*") };
+        _rightGrid.RowDefinitions[0].MinHeight = 240;
+        _rightGrid.RowDefinitions[2].MinHeight = 160;
 
         // Панель редактора и панель движка занимают одно место и переключаются видимостью:
         // так не теряется состояние списка вариантов и не дёргается раскладка.
         _enginePanel = BuildEnginePanel();
-        _enginePanel.Dock = DockStyle.Fill;
-        _editorPanel.Dock = DockStyle.Fill;
-        _editorPanel.Visible = false;
+        _editorHost = new ScrollViewer
+        {
+            Content = _editorPanel,
+            Background = Look.Panel,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            IsVisible = false
+        };
+        var top = new Panel { Children = { _editorHost, _enginePanel } };
 
-        rightSplit.Panel1.Controls.Add(_editorPanel);
-        rightSplit.Panel1.Controls.Add(_enginePanel);
-        rightSplit.Panel2.Controls.Add(BuildGamePanel());
-        split.Panel2.Controls.Add(rightSplit);
+        var rightSplitter = new GridSplitter
+        {
+            ResizeDirection = GridResizeDirection.Rows,
+            Background = Look.Splitter
+        };
+        Grid.SetRow(rightSplitter, 1);
+        var gamePanel = BuildGamePanel();
+        Grid.SetRow(gamePanel, 2);
+        _rightGrid.Children.Add(top);
+        _rightGrid.Children.Add(rightSplitter);
+        _rightGrid.Children.Add(gamePanel);
 
-        Controls.Add(split);
-        Controls.Add(toolStrip);
-        Controls.Add(menu);
-        Controls.Add(_statusStrip);
-        MainMenuStrip = menu;
+        var split = new Grid { ColumnDefinitions = new ColumnDefinitions("760,6,*") };
+        split.ColumnDefinitions[0].MinWidth = 420;
+        split.ColumnDefinitions[2].MinWidth = 420;
+        var splitter = new GridSplitter
+        {
+            ResizeDirection = GridResizeDirection.Columns,
+            Background = Look.Splitter
+        };
+        Grid.SetColumn(splitter, 1);
+        Grid.SetColumn(_rightGrid, 2);
+        split.Children.Add(boardHost);
+        split.Children.Add(splitter);
+        split.Children.Add(_rightGrid);
 
         // Доска квадратная, поэтому левой панели хватает ширины по её высоте —
         // остальное место отдаём анализу и записи партии.
-        void FitBoardPanel()
+        split.SizeChanged += (_, e) =>
         {
-            var available = split.ClientSize.Width - split.SplitterWidth;
+            var available = e.NewSize.Width - 6;
             if (available <= 0) return;
-            var desired = split.Panel1.ClientSize.Height + boardHost.Padding.Horizontal + 34;
-            split.SplitterDistance = Math.Clamp(desired, 420, Math.Max(420, available - 420));
-        }
-
-        Load += (_, _) =>
-        {
-            FitBoardPanel();
-            rightSplit.SplitterDistance = Math.Max(240, (int)(rightSplit.ClientSize.Height * 0.52));
+            var desired = e.NewSize.Height + 34;
+            split.ColumnDefinitions[0].Width =
+                new GridLength(Math.Clamp(desired, 420, Math.Max(420, available - 420)));
         };
-        split.SizeChanged += (_, _) => FitBoardPanel();
+
+        DockPanel.SetDock(menu, Dock.Top);
+        DockPanel.SetDock(toolBar, Dock.Top);
+        DockPanel.SetDock(statusBar, Dock.Bottom);
+        Content = new DockPanel { Children = { menu, toolBar, statusBar, split } };
     }
 
     private Control BuildEnginePanel()
     {
-        var panel = new TableLayoutPanel
-        {
-            Dock = DockStyle.Fill,
-            ColumnCount = 1,
-            RowCount = 3,
-            BackColor = Color.FromArgb(32, 32, 34),
-            Padding = new Padding(8)
-        };
         // Шапка в две строки: режим с кнопками и сложность. В одну строку они не влезают —
         // при минимальной ширине окна правой панели достаётся всего 420 точек.
-        panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 62));
-        panel.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 120));
-
-        var header = new FlowLayoutPanel
+        var panel = new Grid
         {
-            Dock = DockStyle.Fill,
-            FlowDirection = FlowDirection.TopDown,
-            WrapContents = false
+            RowDefinitions = new RowDefinitions("Auto,Auto,*,120"),
+            Background = Look.Panel
         };
 
-        var modeRow = new FlowLayoutPanel
+        _playModeBox.Width = 250;
+        _playModeBox.ItemsSource = new[]
         {
-            AutoSize = true,
-            FlowDirection = FlowDirection.LeftToRight,
-            WrapContents = false,
-            Margin = Padding.Empty
+            "Анализ (ходят оба)", "Играю белыми — движок чёрными", "Играю чёрными — движок белыми"
         };
-
-        var difficultyRow = new FlowLayoutPanel
-        {
-            AutoSize = true,
-            FlowDirection = FlowDirection.LeftToRight,
-            WrapContents = false,
-            Margin = Padding.Empty
-        };
-
-        var modeLabel = new Label
-        {
-            Text = "Режим:",
-            AutoSize = true,
-            ForeColor = Color.Gainsboro,
-            Margin = new Padding(0, 6, 4, 0)
-        };
-        _playModeBox.DropDownStyle = ComboBoxStyle.DropDownList;
-        _playModeBox.Width = 190;
-        _playModeBox.Items.AddRange("Анализ (ходят оба)", "Играю белыми — движок чёрными", "Играю чёрными — движок белыми");
         _playModeBox.SelectedIndex = 0;
 
-        StyleEngineButton(_hintButton, "Подсказка", "Показать лучший ход, не делая его", new Padding(10, 2, 0, 0));
+        StyleEngineButton(_hintButton, "Подсказка", "Показать лучший ход, не делая его");
         _hintButton.Click += async (_, _) => await PlayEngineMoveAsync(applyToBoard: false);
 
-        StyleEngineButton(_playBestButton, "Сыграть лучший", "Сделать ход, который советует движок",
-            new Padding(6, 2, 0, 0));
+        StyleEngineButton(_playBestButton, "Сыграть лучший", "Сделать ход, который советует движок");
         _playBestButton.Click += async (_, _) => await PlayEngineMoveAsync(applyToBoard: true);
 
-        var difficultyLabel = new Label
-        {
-            Text = "Сложность:",
-            AutoSize = true,
-            ForeColor = Color.Gainsboro,
-            Margin = new Padding(0, 6, 4, 0)
-        };
-
         _difficultyBox.Name = "difficultyBox";
-        _difficultyBox.DropDownStyle = ComboBoxStyle.DropDownList;
-        _difficultyBox.Width = 150;
-        _difficultyBox.Items.AddRange([.. Difficulty.All.Select(object (p) => p.Title)]);
+        _difficultyBox.Width = 170;
+        _difficultyBox.ItemsSource = Difficulty.All.Select(p => p.Title).ToList();
         _difficultyBox.SelectedIndex = Difficulty.IndexOf(_settings.Difficulty);
 
-        _difficultyHint.AutoSize = true;
-        _difficultyHint.ForeColor = Color.DimGray;
-        _difficultyHint.Margin = new Padding(8, 6, 0, 0);
+        _difficultyHint.Foreground = Look.Dim;
+        _difficultyHint.VerticalAlignment = VerticalAlignment.Center;
+        _difficultyHint.Margin = new Thickness(8, 0, 0, 0);
+        _difficultyHint.TextTrimming = TextTrimming.CharacterEllipsis;
         _difficultyHint.Text = CurrentDifficulty().Hint;
 
-        modeRow.Controls.Add(modeLabel);
-        modeRow.Controls.Add(_playModeBox);
-        modeRow.Controls.Add(_hintButton);
-        modeRow.Controls.Add(_playBestButton);
+        var modeRow = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Children = { HeaderLabel("Режим:"), _playModeBox, _hintButton, _playBestButton }
+        };
+        var difficultyRow = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Margin = new Thickness(0, 4, 0, 0),
+            Children = { HeaderLabel("Сложность:"), _difficultyBox, _difficultyHint }
+        };
+        var header = new StackPanel { Margin = new Thickness(8, 8, 8, 6), Children = { modeRow, difficultyRow } };
 
-        difficultyRow.Controls.Add(difficultyLabel);
-        difficultyRow.Controls.Add(_difficultyBox);
-        difficultyRow.Controls.Add(_difficultyHint);
+        // Шапка списка — отдельная строка с теми же колонками, что и у строк вариантов.
+        var linesHeader = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("80,70,*"),
+            Margin = new Thickness(16, 0, 8, 2)
+        };
+        AddCell(linesHeader, 0, "Оценка", Look.Dim);
+        AddCell(linesHeader, 1, "Глубина", Look.Dim);
+        AddCell(linesHeader, 2, "Вариант", Look.Dim);
+        _linesHeader = linesHeader;
+        Grid.SetRow(linesHeader, 1);
 
-        header.Controls.Add(modeRow);
-        header.Controls.Add(difficultyRow);
+        _linesView.Background = Look.Field;
+        _linesView.BorderThickness = new Thickness(0);
+        _linesView.Margin = new Thickness(8, 0);
+        _linesView.ItemTemplate = new FuncDataTemplate<EngineLineRow>((row, _) =>
+        {
+            var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("80,70,*") };
+            if (row == null) return grid;
+            var brush = row.Best ? Look.Good : Look.Text;
+            AddCell(grid, 0, row.Score, brush);
+            AddCell(grid, 1, row.Depth, brush);
+            AddCell(grid, 2, row.Line, brush);
+            return grid;
+        });
+        _linesView.Styles.Add(new Style(x => x.OfType<ListBoxItem>())
+        {
+            Setters =
+            {
+                new Setter(PaddingProperty, new Thickness(8, 3)),
+                new Setter(MinHeightProperty, 0.0)
+            }
+        });
+        _linesView.DoubleTapped += OnEngineLineDoubleClick;
+        Grid.SetRow(_linesView, 2);
 
-        _linesView.Dock = DockStyle.Fill;
-        _linesView.View = View.Details;
-        _linesView.FullRowSelect = true;
-        _linesView.GridLines = false;
-        _linesView.HeaderStyle = ColumnHeaderStyle.Nonclickable;
-        _linesView.BackColor = Color.FromArgb(38, 38, 41);
-        _linesView.ForeColor = Color.Gainsboro;
-        _linesView.BorderStyle = BorderStyle.None;
-        _linesView.Columns.Add("Оценка", 80);
-        _linesView.Columns.Add("Глубина", 70);
-        _linesView.Columns.Add("Вариант", 520);
-        _linesView.DoubleClick += OnEngineLineDoubleClick;
-
-        _adviceBox.Dock = DockStyle.Fill;
-        _adviceBox.ReadOnly = true;
-        _adviceBox.BorderStyle = BorderStyle.None;
-        _adviceBox.BackColor = Color.FromArgb(38, 38, 41);
-        _adviceBox.ForeColor = Color.Gainsboro;
-        _adviceBox.Font = new Font("Segoe UI", 9.5f);
+        _adviceBox.Foreground = Look.Text;
+        _adviceBox.FontSize = 13;
+        _adviceBox.TextWrapping = TextWrapping.Wrap;
         _adviceBox.Text = "Движок не запущен.";
+        var advice = new Border
+        {
+            Background = Look.Field,
+            Margin = new Thickness(8, 6, 8, 8),
+            Padding = new Thickness(8, 6),
+            Child = new ScrollViewer
+            {
+                Content = _adviceBox,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+            }
+        };
+        Grid.SetRow(advice, 3);
 
-        panel.Controls.Add(header, 0, 0);
-        panel.Controls.Add(_linesView, 0, 1);
-        panel.Controls.Add(_adviceBox, 0, 2);
+        panel.Children.Add(header);
+        panel.Children.Add(linesHeader);
+        panel.Children.Add(_linesView);
+        panel.Children.Add(advice);
         return panel;
     }
 
-    private static void StyleEngineButton(Button button, string text, string tooltip, Padding margin)
+    private static TextBlock HeaderLabel(string text) => new()
     {
-        button.Text = text;
-        button.AutoSize = true;
-        button.Height = 26;
-        button.Margin = margin;
-        button.FlatStyle = FlatStyle.Flat;
-        button.ForeColor = Color.Gainsboro;
-        button.BackColor = Color.FromArgb(52, 52, 56);
-        button.FlatAppearance.BorderColor = Color.FromArgb(70, 70, 76);
-        var tip = new ToolTip();
-        tip.SetToolTip(button, tooltip);
+        Text = text,
+        Foreground = Look.Text,
+        VerticalAlignment = VerticalAlignment.Center,
+        Margin = new Thickness(0, 0, 6, 0)
+    };
+
+    private static void AddCell(Grid grid, int column, string text, IBrush brush)
+    {
+        var cell = new TextBlock
+        {
+            Text = text,
+            Foreground = brush,
+            TextTrimming = TextTrimming.CharacterEllipsis
+        };
+        Grid.SetColumn(cell, column);
+        grid.Children.Add(cell);
+    }
+
+    private static void StyleEngineButton(Button button, string text, string tooltip)
+    {
+        button.Content = text;
+        button.Padding = new Thickness(10, 3);
+        button.MinHeight = 26;
+        button.Margin = new Thickness(8, 0, 0, 0);
+        button.VerticalAlignment = VerticalAlignment.Center;
+        ToolTip.SetTip(button, tooltip);
     }
 
     private Control BuildGamePanel()
     {
-        var panel = new TableLayoutPanel
+        var panel = new Grid
         {
-            Dock = DockStyle.Fill,
-            ColumnCount = 1,
-            RowCount = 4,
-            BackColor = Color.FromArgb(32, 32, 34),
-            Padding = new Padding(8)
+            RowDefinitions = new RowDefinitions("*,Auto,60,Auto"),
+            Background = Look.Panel
         };
-        panel.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 34));
-        panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 60));
-        panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
 
-        _moveList.Dock = DockStyle.Fill;
         _moveList.Game = _game;
+        var moves = new ScrollViewer
+        {
+            Content = _moveList,
+            Background = Look.Brush(MoveListView.BackColor),
+            Margin = new Thickness(8, 8, 8, 0),
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+        };
 
-        var nav = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false };
+        var nav = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(8, 4, 8, 2) };
         _navPanel = nav;
-        nav.Controls.Add(MakeNavButton("|<", "В начало (Home)", () => { _game.GoToStart(); RefreshAll(); }));
-        nav.Controls.Add(MakeNavButton("<", "Назад (←)", () => { _game.GoBack(); RefreshAll(); }));
-        nav.Controls.Add(MakeNavButton(">", "Вперёд (→)", () => { _game.GoForward(); RefreshAll(); }));
-        nav.Controls.Add(MakeNavButton(">|", "В конец (End)", () => { _game.GoToEnd(); RefreshAll(); }));
-        nav.Controls.Add(MakeNavButton("Флип", "Перевернуть доску (F)", ToggleFlip));
-        nav.Controls.Add(MakeNavButton("Удалить", "Удалить ход и продолжение (Del)", DeleteCurrentMove));
-        nav.Controls.Add(MakeNavButton("Вариант→", "Сделать вариант основной линией", () =>
+        nav.Children.Add(Look.Button("|<", () => { _game.GoToStart(); RefreshAll(); }, "В начало (Home)"));
+        nav.Children.Add(Look.Button("<", () => { _game.GoBack(); RefreshAll(); }, "Назад (←)"));
+        nav.Children.Add(Look.Button(">", () => { _game.GoForward(); RefreshAll(); }, "Вперёд (→)"));
+        nav.Children.Add(Look.Button(">|", () => { _game.GoToEnd(); RefreshAll(); }, "В конец (End)"));
+        nav.Children.Add(Look.Button("Флип", ToggleFlip, "Перевернуть доску (F)"));
+        nav.Children.Add(Look.Button("Удалить", DeleteCurrentMove, "Удалить ход и продолжение (Del)"));
+        nav.Children.Add(Look.Button("Вариант→", () =>
         {
             _game.PromoteToMainLine();
             RefreshAll();
-        }));
+        }, "Сделать вариант основной линией"));
+        Grid.SetRow(nav, 1);
 
-        _commentBox.Dock = DockStyle.Fill;
-        _commentBox.Multiline = true;
-        _commentBox.ScrollBars = ScrollBars.Vertical;
-        _commentBox.BackColor = Color.FromArgb(38, 38, 41);
-        _commentBox.ForeColor = Color.Gainsboro;
-        _commentBox.BorderStyle = BorderStyle.FixedSingle;
-        _commentBox.TextChanged += OnCommentChanged;
-
-        _fenBox.Dock = DockStyle.Fill;
-        _fenBox.ReadOnly = false;
-        _fenBox.BackColor = Color.FromArgb(38, 38, 41);
-        _fenBox.ForeColor = Color.Gainsboro;
-        _fenBox.BorderStyle = BorderStyle.FixedSingle;
-        _fenBox.KeyDown += (s, e) =>
+        _commentBox.AcceptsReturn = true;
+        _commentBox.TextWrapping = TextWrapping.Wrap;
+        _commentBox.Margin = new Thickness(8, 2);
+        _commentBox.PlaceholderText = "Комментарий к ходу";
+        // Событие TextChanged приходит с задержкой, через очередь; нам нужна запись в ход
+        // сразу — иначе текст успел бы уйти в соседний ход при быстром листании.
+        _commentBox.PropertyChanged += (_, e) =>
         {
-            if (e.KeyCode != Keys.Enter) return;
-            e.SuppressKeyPress = true;
+            if (e.Property == TextBox.TextProperty) OnCommentChanged();
+        };
+        Grid.SetRow(_commentBox, 2);
+
+        _fenBox.Margin = new Thickness(8, 2, 8, 8);
+        _fenBox.KeyDown += (_, e) =>
+        {
+            if (e.Key != Key.Enter) return;
+            e.Handled = true;
             // В режиме редактора FEN правит расстановку, а не начинает новую партию.
             if (_editing) _editorPanel.SetFen(_fenBox.Text);
-            else _ = LoadFenAsync(_fenBox.Text);
+            else Fire(() => LoadFenAsync(_fenBox.Text ?? string.Empty));
         };
+        Grid.SetRow(_fenBox, 3);
 
-        panel.Controls.Add(_moveList, 0, 0);
-        panel.Controls.Add(nav, 0, 1);
-        panel.Controls.Add(_commentBox, 0, 2);
-        panel.Controls.Add(_fenBox, 0, 3);
+        panel.Children.Add(moves);
+        panel.Children.Add(nav);
+        panel.Children.Add(_commentBox);
+        panel.Children.Add(_fenBox);
         return panel;
     }
 
-    private static Button MakeNavButton(string text, string tooltip, Action action)
+    /// <summary>
+    /// Запускает асинхронное действие из обработчика события. Исключение из него уходит
+    /// в диспетчер (см. Program), а не теряется в брошенной задаче.
+    /// </summary>
+    private static async void Fire(Func<Task> action) => await action();
+
+    private static MenuItem Item(string header, Action onClick, KeyGesture? gesture = null)
     {
-        var button = new Button
-        {
-            Text = text,
-            AutoSize = true,
-            MinimumSize = new Size(40, 26),
-            Height = 26,
-            Margin = new Padding(0, 2, 4, 2),
-            FlatStyle = FlatStyle.Flat,
-            ForeColor = Color.Gainsboro,
-            BackColor = Color.FromArgb(52, 52, 56)
-        };
-        button.FlatAppearance.BorderColor = Color.FromArgb(70, 70, 76);
-        button.Click += (_, _) => action();
-        var tip = new ToolTip();
-        tip.SetToolTip(button, tooltip);
-        return button;
+        var item = new MenuItem { Header = header, InputGesture = gesture };
+        item.Click += (_, _) => onClick();
+        return item;
     }
 
-    private MenuStrip BuildMenu()
-    {
-        var menu = new MenuStrip
-        {
-            BackColor = Color.FromArgb(45, 45, 48),
-            ForeColor = Color.Gainsboro,
-            Renderer = new ToolStripProfessionalRenderer()
-        };
+    private static KeyGesture Command(Key key) => new(key, CommandKey);
 
-        // Асинхронные пункты меню — обычные async-обработчики событий WinForms: исключение из них
-        // уходит в Application.ThreadException (см. Program), а не роняет процесс.
-        // ReSharper disable AsyncVoidLambda
-        var file = new ToolStripMenuItem("Партия");
-        file.DropDownItems.Add(new ToolStripMenuItem("Новая партия", null, async (_, _) => await NewGameAsync()) { ShortcutKeys = Keys.Control | Keys.N });
-        file.DropDownItems.Add(new ToolStripMenuItem("Новая партия из позиции (FEN)…", null, async (_, _) => await NewGameFromFenAsync()));
-        file.DropDownItems.Add(new ToolStripMenuItem("Редактор позиции…", null, async (_, _) => await BeginPositionEditAsync())
-        {
-            ShortcutKeys = Keys.Control | Keys.E
-        });
-        file.DropDownItems.Add(new ToolStripSeparator());
-        file.DropDownItems.Add(new ToolStripMenuItem("Открыть PGN…", null, async (_, _) => await OpenPgnAsync()) { ShortcutKeys = Keys.Control | Keys.O });
-        file.DropDownItems.Add(new ToolStripMenuItem("Сохранить PGN…", null, (_, _) => SavePgn()) { ShortcutKeys = Keys.Control | Keys.S });
-        file.DropDownItems.Add(new ToolStripSeparator());
-        file.DropDownItems.Add(new ToolStripMenuItem("Обрезать партию после текущего хода", null, (_, _) =>
+    /// <summary>
+    /// Галочка пункта меню. Ставим её сами: состояние диктуют настройки, а не щелчок, —
+    /// у «Анализа» и «Подсказок» есть ещё и горячие клавиши.
+    /// </summary>
+    private static void SetChecked(MenuItem item, bool on)
+    {
+        item.Tag = on;
+        item.Icon = on ? new TextBlock { Text = "✓", HorizontalAlignment = HorizontalAlignment.Center } : null;
+    }
+
+    private static bool IsChecked(MenuItem item) => item.Tag is true;
+
+    private Menu BuildMenu()
+    {
+        var file = new MenuItem { Header = "Партия" };
+        file.Items.Add(Item("Новая партия", () => Fire(NewGameAsync), Command(Key.N)));
+        file.Items.Add(Item("Новая партия из позиции (FEN)…", () => Fire(NewGameFromFenAsync)));
+        file.Items.Add(Item("Редактор позиции…", () => Fire(BeginPositionEditAsync), Command(Key.E)));
+        file.Items.Add(new Separator());
+        file.Items.Add(Item("Открыть PGN…", () => Fire(OpenPgnAsync), Command(Key.O)));
+        file.Items.Add(Item("Сохранить PGN…", () => Fire(SavePgnAsync), Command(Key.S)));
+        file.Items.Add(new Separator());
+        file.Items.Add(Item("Обрезать партию после текущего хода", () =>
         {
             if (_game.TruncateAfterCurrent()) RefreshAll();
         }));
-        file.DropDownItems.Add(new ToolStripSeparator());
-        file.DropDownItems.Add(new ToolStripMenuItem("Вставить PGN из буфера", null, async (_, _) => await PastePgnAsync()));
-        file.DropDownItems.Add(new ToolStripMenuItem("Копировать PGN в буфер", null, (_, _) => CopyPgn()));
-        file.DropDownItems.Add(new ToolStripMenuItem("Копировать FEN", null, (_, _) => CopyFen()) { ShortcutKeys = Keys.Control | Keys.C });
-        file.DropDownItems.Add(new ToolStripMenuItem("Вставить FEN из буфера", null, async (_, _) => await LoadFenAsync(Clipboard.GetText())) { ShortcutKeys = Keys.Control | Keys.V });
-        file.DropDownItems.Add(new ToolStripSeparator());
-        file.DropDownItems.Add(new ToolStripMenuItem("Выход", null, (_, _) => Close()));
+        file.Items.Add(new Separator());
+        file.Items.Add(Item("Вставить PGN из буфера", () => Fire(PastePgnAsync)));
+        file.Items.Add(Item("Копировать PGN в буфер", () => Fire(CopyPgnAsync)));
+        file.Items.Add(Item("Копировать FEN", () => Fire(CopyFenAsync), Command(Key.C)));
+        file.Items.Add(Item("Вставить FEN из буфера", () => Fire(PasteFenAsync), Command(Key.V)));
+        file.Items.Add(new Separator());
+        file.Items.Add(Item("Выход", Close));
 
-        var view = new ToolStripMenuItem("Вид");
-        var flipItem = new ToolStripMenuItem("Перевернуть доску", null, (_, _) => ToggleFlip())
+        var view = new MenuItem { Header = "Вид" };
+        var flipItem = Item("Перевернуть доску", ToggleFlip, new KeyGesture(Key.F));
+
+        MenuItem coordsItem = null!;
+        coordsItem = Item("Показывать координаты", () =>
         {
-            ShortcutKeyDisplayString = "F"
-        };
-        var coordsItem = new ToolStripMenuItem("Показывать координаты") { CheckOnClick = true, Checked = _settings.ShowCoordinates };
-        coordsItem.Click += (_, _) =>
-        {
-            _settings.ShowCoordinates = coordsItem.Checked;
-            _board.ShowCoordinates = coordsItem.Checked;
-            _board.Invalidate();
+            _settings.ShowCoordinates = !_settings.ShowCoordinates;
+            SetChecked(coordsItem, _settings.ShowCoordinates);
+            _board.ShowCoordinates = _settings.ShowCoordinates;
+            _board.InvalidateVisual();
             _settings.Save();
-        };
-        var hintsItem = new ToolStripMenuItem("Подсвечивать возможные ходы") { CheckOnClick = true, Checked = _settings.ShowLegalMoveHints };
-        hintsItem.Click += (_, _) =>
+        });
+        SetChecked(coordsItem, _settings.ShowCoordinates);
+
+        MenuItem hintsItem = null!;
+        hintsItem = Item("Подсвечивать возможные ходы", () =>
         {
-            _settings.ShowLegalMoveHints = hintsItem.Checked;
-            _board.ShowLegalMoveHints = hintsItem.Checked;
-            _board.Invalidate();
+            _settings.ShowLegalMoveHints = !_settings.ShowLegalMoveHints;
+            SetChecked(hintsItem, _settings.ShowLegalMoveHints);
+            _board.ShowLegalMoveHints = _settings.ShowLegalMoveHints;
+            _board.InvalidateVisual();
             _settings.Save();
-        };
-        _arrowMenuItem = new ToolStripMenuItem("Показывать стрелки лучших ходов") { CheckOnClick = true, Checked = _settings.ShowBestMoveArrow };
-        _arrowMenuItem.Click += (_, _) =>
+        });
+        SetChecked(hintsItem, _settings.ShowLegalMoveHints);
+
+        _arrowMenuItem = Item("Показывать стрелки лучших ходов", () =>
         {
-            _settings.ShowBestMoveArrow = _arrowMenuItem.Checked;
-            if (!_arrowMenuItem.Checked) _board.ClearArrows();
+            _settings.ShowBestMoveArrow = !_settings.ShowBestMoveArrow;
+            SetChecked(_arrowMenuItem, _settings.ShowBestMoveArrow);
+            if (!_settings.ShowBestMoveArrow) _board.ClearArrows();
             else UpdateArrows();
             _settings.Save();
-        };
+        });
+        SetChecked(_arrowMenuItem, _settings.ShowBestMoveArrow);
 
         // Этот пункт стоит отдельно от прочих настроек вида: он гасит не только показ, но и сам
         // анализ, поэтому ведёт себя как «Анализ включён» — галочку выставляет ApplyEngineHints,
         // иначе горячая клавиша и меню разошлись бы в показаниях.
-        _engineHintsMenuItem = new ToolStripMenuItem("Подсказки движка", null, (_, _) => ToggleEngineHints())
-        {
-            CheckOnClick = false,
-            Checked = _settings.ShowEngineHints,
-            ShortcutKeyDisplayString = "H"
-        };
+        _engineHintsMenuItem = Item("Подсказки движка", ToggleEngineHints, new KeyGesture(Key.H));
+        SetChecked(_engineHintsMenuItem, _settings.ShowEngineHints);
 
-        view.DropDownItems.AddRange(flipItem, coordsItem, hintsItem, _arrowMenuItem, new ToolStripSeparator(), _engineHintsMenuItem);
+        view.Items.Add(flipItem);
+        view.Items.Add(coordsItem);
+        view.Items.Add(hintsItem);
+        view.Items.Add(_arrowMenuItem);
+        view.Items.Add(new Separator());
+        view.Items.Add(_engineHintsMenuItem);
 
-        var engineMenu = new ToolStripMenuItem("Движок");
-        _analysisMenuItem = new ToolStripMenuItem("Анализ включён", null, (_, _) => ToggleAnalysis())
-        {
-            CheckOnClick = false,
-            Checked = _settings.AutoAnalyze,
-            ShortcutKeyDisplayString = "Пробел"
-        };
-        engineMenu.DropDownItems.Add(_analysisMenuItem);
-        engineMenu.DropDownItems.Add(new ToolStripMenuItem("Разобрать всю партию…", null, async (_, _) => await AnalyzeWholeGameAsync()));
-        engineMenu.DropDownItems.Add(new ToolStripSeparator());
-        engineMenu.DropDownItems.Add(new ToolStripMenuItem("Настройки движка…", null, async (_, _) => await ShowEngineSettingsAsync()));
-        engineMenu.DropDownItems.Add(new ToolStripMenuItem("Перезапустить движок", null, async (_, _) => await RestartEngineAsync()));
-        // ReSharper restore AsyncVoidLambda
-        engineMenu.DropDownItems.Add(new ToolStripSeparator());
-        engineMenu.DropDownItems.Add(new ToolStripMenuItem("Журнал UCI…", null, (_, _) => ShowUciLog()));
+        var engineMenu = new MenuItem { Header = "Движок" };
+        _analysisMenuItem = Item("Анализ включён", ToggleAnalysis, new KeyGesture(Key.Space));
+        SetChecked(_analysisMenuItem, _settings.AutoAnalyze);
+        engineMenu.Items.Add(_analysisMenuItem);
+        engineMenu.Items.Add(Item("Разобрать всю партию…", () => Fire(AnalyzeWholeGameAsync)));
+        engineMenu.Items.Add(new Separator());
+        engineMenu.Items.Add(Item("Настройки движка…", () => Fire(ShowEngineSettingsAsync)));
+        engineMenu.Items.Add(Item("Перезапустить движок", () => Fire(RestartEngineAsync)));
+        engineMenu.Items.Add(new Separator());
+        engineMenu.Items.Add(Item("Журнал UCI…", ShowUciLog));
 
-        var help = new ToolStripMenuItem("Справка");
-        help.DropDownItems.Add(new ToolStripMenuItem("Горячие клавиши и возможности", null, (_, _) => ShowHelp()));
-        help.DropDownItems.Add(new ToolStripMenuItem("О программе", null, (_, _) => MessageBox.Show(this,
+        var help = new MenuItem { Header = "Справка" };
+        help.Items.Add(Item("Горячие клавиши и возможности", () => Fire(ShowHelpAsync)));
+        help.Items.Add(Item("О программе", () => Fire(() => _dialogs.ShowMessageAsync("О программе",
             "Chess Emulator\nИнтерактивная доска для разбора партий с движком Stockfish.\n\n" +
-            "Windows Forms, .NET 10.", "О программе", MessageBoxButtons.OK, MessageBoxIcon.Information)));
+            "Avalonia, .NET 11. Работает в Windows, Linux и macOS."))));
 
         _fileMenu = file;
         _engineMenu = engineMenu;
 
-        menu.Items.AddRange(file, view, engineMenu, help);
+        var menu = new Menu { Background = Look.Bar };
+        menu.Items.Add(file);
+        menu.Items.Add(view);
+        menu.Items.Add(engineMenu);
+        menu.Items.Add(help);
         return menu;
     }
 
-    private ToolStrip BuildToolStrip()
+    private Control BuildToolBar()
     {
-        var strip = new ToolStrip
+        _analysisButton = new ToggleButton
         {
-            BackColor = Color.FromArgb(45, 45, 48),
-            ForeColor = Color.Gainsboro,
-            GripStyle = ToolStripGripStyle.Hidden,
-            Renderer = new ToolStripProfessionalRenderer(),
-            ImageScalingSize = new Size(16, 16)
+            Content = "Анализ",
+            IsChecked = _settings.AutoAnalyze,
+            Padding = new Thickness(10, 3),
+            MinHeight = 26,
+            Margin = new Thickness(0, 2, 6, 2),
+            VerticalAlignment = VerticalAlignment.Center
         };
-
-        _analysisButton = new ToolStripButton("Анализ")
-        {
-            CheckOnClick = false,
-            Checked = _settings.AutoAnalyze,
-            DisplayStyle = ToolStripItemDisplayStyle.Text,
-            ToolTipText = "Включить/выключить постоянный анализ (пробел)"
-        };
+        ToolTip.SetTip(_analysisButton, "Включить/выключить постоянный анализ (пробел)");
         _analysisButton.Click += (_, _) => ToggleAnalysis();
 
-        var newGame = new ToolStripButton("Новая") { DisplayStyle = ToolStripItemDisplayStyle.Text };
-        newGame.Click += async (_, _) => await NewGameAsync();
-
-        var open = new ToolStripButton("Открыть PGN") { DisplayStyle = ToolStripItemDisplayStyle.Text };
-        open.Click += async (_, _) => await OpenPgnAsync();
-
-        var save = new ToolStripButton("Сохранить PGN") { DisplayStyle = ToolStripItemDisplayStyle.Text };
-        save.Click += (_, _) => SavePgn();
-
-        var analyzeGame = new ToolStripButton("Разобрать партию") { DisplayStyle = ToolStripItemDisplayStyle.Text };
-        analyzeGame.Click += async (_, _) => await AnalyzeWholeGameAsync();
-
-        var settings = new ToolStripButton("Движок…") { DisplayStyle = ToolStripItemDisplayStyle.Text };
-        settings.Click += async (_, _) => await ShowEngineSettingsAsync();
-
-        _editButton = new ToolStripButton("Редактор позиции")
+        _editButton = Look.Button("Редактор позиции", () => Fire(async () =>
         {
-            DisplayStyle = ToolStripItemDisplayStyle.Text,
-            ToolTipText = "Расставить фигуры мышью (Ctrl+E)"
-        };
-        _editButton.Click += async (_, _) =>
-        {
-            if (_editing) EndPositionEdit(apply: false, fen: null);
+            if (_editing) await EndPositionEditAsync(apply: false, fen: null);
             else await BeginPositionEditAsync();
-        };
+        }), $"Расставить фигуры мышью ({(OperatingSystem.IsMacOS() ? "Cmd" : "Ctrl")}+E)");
 
-        strip.Items.AddRange(newGame, open, save, _editButton, new ToolStripSeparator(), _analysisButton, analyzeGame, new ToolStripSeparator(), settings);
-        _toolStrip = strip;
-        return strip;
+        _toolBar = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Margin = new Thickness(8, 2),
+            Children =
+            {
+                Look.Button("Новая", () => Fire(NewGameAsync)),
+                Look.Button("Открыть PGN", () => Fire(OpenPgnAsync)),
+                Look.Button("Сохранить PGN", () => Fire(SavePgnAsync)),
+                _editButton,
+                ToolBarGap(),
+                _analysisButton,
+                Look.Button("Разобрать партию", () => Fire(AnalyzeWholeGameAsync)),
+                ToolBarGap(),
+                Look.Button("Движок…", () => Fire(ShowEngineSettingsAsync))
+            }
+        };
+        return new Border { Background = Look.Bar, Child = _toolBar };
     }
 
-    private void BuildStatusStrip()
+    private static Control ToolBarGap() => new Border
     {
-        _statusStrip.BackColor = Color.FromArgb(45, 45, 48);
-        _statusStrip.ForeColor = Color.Gainsboro;
+        Width = 1,
+        Background = Look.Dim,
+        Margin = new Thickness(4, 6, 10, 6)
+    };
+
+    private Control BuildStatusBar()
+    {
         _engineStatus.Text = "Движок: не запущен";
-        _engineStatus.Spring = false;
         _searchStatus.Text = string.Empty;
-        _searchStatus.Spring = true;
-        _searchStatus.TextAlign = ContentAlignment.MiddleLeft;
         // Отдельная ячейка: строку поиска анализ переписывает на каждой строчке info,
         // и сообщение о ходе соперника исчезало бы через долю секунды после появления.
         _opponentStatus.Text = string.Empty;
-        _opponentStatus.ForeColor = Color.FromArgb(220, 200, 140);
+        _opponentStatus.Foreground = Look.Brush(Color.FromRgb(220, 200, 140));
         _resultStatus.Text = "Партия идёт";
-        _progress.Visible = false;
+        _progress.IsVisible = false;
         _progress.Width = 160;
-        _statusStrip.Items.AddRange(_engineStatus, _searchStatus, _opponentStatus, _progress, _resultStatus);
+        _progress.MinWidth = 160;
+        _progress.VerticalAlignment = VerticalAlignment.Center;
+
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto,Auto,Auto") };
+        Control[] cells = [_engineStatus, _searchStatus, _opponentStatus, _progress, _resultStatus];
+        for (var i = 0; i < cells.Length; i++)
+        {
+            Grid.SetColumn(cells[i], i);
+            grid.Children.Add(cells[i]);
+        }
+        return new Border { Background = Look.Bar, Child = grid };
     }
 
     private void WireEvents()
     {
         _board.MoveMade += (_, e) => ApplyUserMove(e.Move);
-        _board.PromotionNeeded += (_, e) =>
-        {
-            using var dialog = new PromotionDialog(e.Color);
-            e.Cancelled = dialog.ShowDialog(this) != DialogResult.OK;
-            e.Selected = dialog.Selected;
-        };
+        _board.PromotionPicker = color => _dialogs.PickPromotionAsync(color);
 
         _board.ResultBannerDismissed += (_, _) => _bannerDismissedFor = _game.Current;
 
@@ -619,8 +668,8 @@ public sealed class MainForm : Form
         _board.EditPieceDragged += (_, e) => _editorPanel.HandlePieceDrag(e.From, e.To);
 
         _editorPanel.PositionChanged += (_, _) => SyncEditorToBoard();
-        _editorPanel.Applied += (_, e) => EndPositionEdit(apply: true, fen: e.Fen);
-        _editorPanel.Cancelled += (_, _) => EndPositionEdit(apply: false, fen: null);
+        _editorPanel.Applied += (_, e) => Fire(() => EndPositionEditAsync(apply: true, fen: e.Fen));
+        _editorPanel.Cancelled += (_, _) => Fire(() => EndPositionEditAsync(apply: false, fen: null));
 
         _moveList.NodeSelected += (_, node) =>
         {
@@ -628,15 +677,12 @@ public sealed class MainForm : Form
             RefreshAll();
         };
 
-        _playModeBox.SelectedIndexChanged += async (_, _) =>
-        {
-            await MaybeLetEngineMoveAsync();
-        };
+        _playModeBox.SelectionChanged += (_, _) => Fire(MaybeLetEngineMoveAsync);
 
         // Движку тут не уходит ничего: постоянные параметры всегда полной силы, ослабление
         // собирается заново перед каждым ходом соперника. Поэтому смена уровня не способна
         // ни прервать анализ, ни сломать ход, который сейчас считается.
-        _difficultyBox.SelectedIndexChanged += (_, _) =>
+        _difficultyBox.SelectionChanged += (_, _) =>
         {
             var index = Math.Clamp(_difficultyBox.SelectedIndex, 0, Difficulty.All.Count - 1);
             var level = Difficulty.All[index].Level;
@@ -650,7 +696,11 @@ public sealed class MainForm : Form
             _searchStatus.Text = $"Сложность соперника: {profile.Title} — {profile.Hint}.";
         };
 
-        FormClosing += (_, _) =>
+        // На спуске, раньше самих контролов: иначе кнопка с фокусом съела бы пробел,
+        // а список вариантов — стрелки.
+        AddHandler(KeyDownEvent, OnPreviewKeyDown, RoutingStrategies.Tunnel);
+
+        Closing += (_, _) =>
         {
             _gameAnalysisCts?.Cancel();
             _settings.BoardFlipped = _board.Flipped;
@@ -659,72 +709,97 @@ public sealed class MainForm : Form
         };
     }
 
-    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+    private void OnPreviewKeyDown(object? sender, KeyEventArgs e)
+    {
+        // Раскрытое меню листают те же стрелки.
+        if (e.Source is MenuItem) return;
+        if (HandleKey(e.Key, e.KeyModifiers, typing: e.Source is TextBox)) e.Handled = true;
+    }
+
+    /// <summary>
+    /// Горячие клавиши окна. Возвращает true, если клавиша обработана. Пока человек печатает
+    /// в поле комментария или FEN, клавиши без Ctrl принадлежат полю.
+    /// </summary>
+    private bool HandleKey(Key key, KeyModifiers modifiers, bool typing)
     {
         if (_editing)
         {
             // В редакторе работают только выход по Esc и переворот доски.
-            if (keyData == Keys.Escape)
+            if (modifiers != KeyModifiers.None) return false;
+            if (key == Key.Escape)
             {
-                EndPositionEdit(apply: false, fen: null);
+                Fire(() => EndPositionEditAsync(apply: false, fen: null));
                 return true;
             }
-            if (keyData == Keys.F && !_fenBox.Focused)
+            if (key == Key.F && !typing)
             {
                 ToggleFlip();
                 return true;
             }
-            return base.ProcessCmdKey(ref msg, keyData);
+            return false;
         }
 
-        switch (keyData)
+        if (modifiers == CommandKey)
         {
-            case Keys.Left:
+            switch (key)
+            {
+                case Key.N:
+                    Fire(NewGameAsync);
+                    return true;
+                case Key.E:
+                    Fire(BeginPositionEditAsync);
+                    return true;
+                case Key.O:
+                    Fire(OpenPgnAsync);
+                    return true;
+                case Key.S:
+                    Fire(SavePgnAsync);
+                    return true;
+                // В поле ввода Ctrl+C и Ctrl+V работают с его текстом, а не с позицией.
+                case Key.C when !typing:
+                    Fire(CopyFenAsync);
+                    return true;
+                case Key.V when !typing:
+                    Fire(PasteFenAsync);
+                    return true;
+            }
+            return false;
+        }
+
+        if (modifiers != KeyModifiers.None || typing) return false;
+
+        switch (key)
+        {
+            case Key.Left:
                 _game.GoBack();
                 RefreshAll();
                 return true;
-            case Keys.Right:
+            case Key.Right:
                 _game.GoForward();
                 RefreshAll();
                 return true;
-            case Keys.Home:
+            case Key.Home:
                 _game.GoToStart();
                 RefreshAll();
                 return true;
-            case Keys.End:
+            case Key.End:
                 _game.GoToEnd();
                 RefreshAll();
                 return true;
-            case Keys.Delete:
-                if (!_commentBox.Focused && !_fenBox.Focused)
-                {
-                    DeleteCurrentMove();
-                    return true;
-                }
-                break;
-            case Keys.F:
-                if (!_commentBox.Focused && !_fenBox.Focused)
-                {
-                    ToggleFlip();
-                    return true;
-                }
-                break;
-            case Keys.Space:
-                if (!_commentBox.Focused && !_fenBox.Focused)
-                {
-                    ToggleAnalysis();
-                    return true;
-                }
-                break;
-            case Keys.H:
-                if (!_commentBox.Focused && !_fenBox.Focused)
-                {
-                    ToggleEngineHints();
-                    return true;
-                }
-                break;
+            case Key.Delete:
+                DeleteCurrentMove();
+                return true;
+            case Key.F:
+                ToggleFlip();
+                return true;
+            case Key.Space:
+                ToggleAnalysis();
+                return true;
+            case Key.H:
+                ToggleEngineHints();
+                return true;
         }
-        return base.ProcessCmdKey(ref msg, keyData);
+        return false;
     }
 
     // ------------------------------------------------------- Работа с партией
@@ -741,7 +816,7 @@ public sealed class MainForm : Form
         // тут же гасить ради поиска хода — лишний круг stop/go на каждом ходу.
         var engineAnswers = EngineShouldMove();
         RefreshAll(startAnalysis: !engineAnswers);
-        if (engineAnswers) _ = MaybeLetEngineMoveAsync();
+        if (engineAnswers) Fire(MaybeLetEngineMoveAsync);
     }
 
     /// <summary>
@@ -783,7 +858,8 @@ public sealed class MainForm : Form
 
     private async Task NewGameFromFenAsync()
     {
-        var fen = Prompt("Введите позицию в формате FEN:", "Новая партия из позиции", Position.StartFen);
+        var fen = await _dialogs.PromptAsync("Новая партия из позиции", "Введите позицию в формате FEN:",
+            ChessPosition.StartFen);
         if (string.IsNullOrWhiteSpace(fen)) return;
         await LoadFenAsync(fen);
     }
@@ -794,13 +870,12 @@ public sealed class MainForm : Form
         Game game;
         try
         {
-            var position = Position.FromFen(fen.Trim());
+            var position = ChessPosition.FromFen(fen.Trim());
             game = new Game(position.ToFen());
         }
         catch (Exception ex)
         {
-            MessageBox.Show(this, "Не удалось разобрать FEN: " + ex.Message, "Ошибка",
-                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            await _dialogs.ShowMessageAsync("Ошибка", "Не удалось разобрать FEN: " + ex.Message);
             return;
         }
 
@@ -821,33 +896,30 @@ public sealed class MainForm : Form
         _settings.Save();
     }
 
+    private static readonly FileFilter PgnFiles = new("Партии PGN", "*.pgn");
+
     private async Task OpenPgnAsync()
     {
-        using var dialog = new OpenFileDialog
-        {
-            Title = "Открыть партию",
-            Filter = "Партии PGN (*.pgn)|*.pgn|Все файлы (*.*)|*.*"
-        };
-        if (Directory.Exists(_settings.LastPgnDirectory)) dialog.InitialDirectory = _settings.LastPgnDirectory;
-        if (dialog.ShowDialog(this) != DialogResult.OK) return;
-        if (ReadPgnFile(dialog.FileName) is { } game) await StartNewGameAsync(game);
+        var path = await _dialogs.PickOpenFileAsync("Открыть партию", [PgnFiles, FileFilter.All],
+            _settings.LastPgnDirectory);
+        if (path == null) return;
+        if (await ReadPgnFileAsync(path) is { } game) await StartNewGameAsync(game);
     }
 
     /// <summary>Читает партию из файла. Возвращает null, если пользователь отказался или файл не подошёл.</summary>
-    private Game? ReadPgnFile(string path)
+    private async Task<Game?> ReadPgnFileAsync(string path)
     {
         try
         {
-            var text = File.ReadAllText(path, Encoding.UTF8);
+            var text = await File.ReadAllTextAsync(path, Encoding.UTF8);
             var games = Pgn.ReadAll(text, 200);
             if (games.Count == 0)
             {
-                MessageBox.Show(this, "В файле не найдено партий.", "Открытие PGN",
-                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                await _dialogs.ShowMessageAsync("Открытие PGN", "В файле не найдено партий.");
                 return null;
             }
 
-            var game = games.Count == 1 ? games[0] : ChooseGame(games);
+            var game = games.Count == 1 ? games[0] : await ChooseGameAsync(games);
             if (game == null) return null;
             // Открытую партию показываем на последнем ходе, а не в начальной расстановке.
             game.GoToEnd();
@@ -858,63 +930,38 @@ public sealed class MainForm : Form
         }
         catch (Exception ex)
         {
-            MessageBox.Show(this, "Не удалось прочитать файл: " + ex.Message, "Ошибка",
-                MessageBoxButtons.OK, MessageBoxIcon.Error);
+            await _dialogs.ShowMessageAsync("Ошибка", "Не удалось прочитать файл: " + ex.Message);
             return null;
         }
     }
 
-    private Game? ChooseGame(List<Game> games)
+    private async Task<Game?> ChooseGameAsync(List<Game> games)
     {
-        using var dialog = new Form
-        {
-            Text = "Выберите партию",
-            StartPosition = FormStartPosition.CenterParent,
-            ClientSize = new Size(640, 420),
-            FormBorderStyle = FormBorderStyle.SizableToolWindow
-        };
-
-        var list = new ListBox { Dock = DockStyle.Fill, IntegralHeight = false };
-        foreach (var g in games)
-        {
-            list.Items.Add($"{Header(g, "White")} — {Header(g, "Black")}  ({Header(g, "Result")}, {Header(g, "Date")}, {Header(g, "Event")})");
-        }
-        list.SelectedIndex = 0;
-
-        var ok = new Button { Text = "Открыть", Dock = DockStyle.Bottom, Height = 34, DialogResult = DialogResult.OK };
-        list.DoubleClick += (_, _) => ok.PerformClick();
-        dialog.Controls.Add(list);
-        dialog.Controls.Add(ok);
-        dialog.AcceptButton = ok;
-
-        return dialog.ShowDialog(this) == DialogResult.OK && list.SelectedIndex >= 0
-            ? games[list.SelectedIndex]
-            : null;
+        var titles = games
+            .Select(g => $"{Header(g, "White")} — {Header(g, "Black")}  " +
+                         $"({Header(g, "Result")}, {Header(g, "Date")}, {Header(g, "Event")})")
+            .ToList();
+        var index = await _dialogs.ChooseAsync("Выберите партию", titles, "Открыть");
+        return index is { } i && i >= 0 && i < games.Count ? games[i] : null;
 
         static string Header(Game g, string key) => g.Headers.GetValueOrDefault(key, "?");
     }
 
-    private void SavePgn()
+    private async Task SavePgnAsync()
     {
-        using var dialog = new SaveFileDialog
-        {
-            Title = "Сохранить партию",
-            Filter = "Партии PGN (*.pgn)|*.pgn",
-            FileName = BuildFileName()
-        };
-        if (Directory.Exists(_settings.LastPgnDirectory)) dialog.InitialDirectory = _settings.LastPgnDirectory;
-        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        var path = await _dialogs.PickSaveFileAsync("Сохранить партию", [PgnFiles], BuildFileName(),
+            _settings.LastPgnDirectory);
+        if (path == null) return;
 
         try
         {
-            File.WriteAllText(dialog.FileName, Pgn.Write(_game), new UTF8Encoding(false));
-            _settings.LastPgnDirectory = Path.GetDirectoryName(dialog.FileName);
+            await File.WriteAllTextAsync(path, Pgn.Write(_game), new UTF8Encoding(false));
+            _settings.LastPgnDirectory = Path.GetDirectoryName(path);
             _settings.Save();
         }
         catch (Exception ex)
         {
-            MessageBox.Show(this, "Не удалось сохранить файл: " + ex.Message, "Ошибка",
-                MessageBoxButtons.OK, MessageBoxIcon.Error);
+            await _dialogs.ShowMessageAsync("Ошибка", "Не удалось сохранить файл: " + ex.Message);
         }
     }
 
@@ -925,7 +972,9 @@ public sealed class MainForm : Form
         var name = white == null && black == null
             ? $"Партия-{DateTime.Now:yyyyMMdd-HHmm}.pgn"
             : $"{white ?? "Белые"}-{black ?? "Чёрные"}-{DateTime.Now:yyyyMMdd}.pgn";
-        foreach (var c in Path.GetInvalidFileNameChars()) name = name.Replace(c, '_');
+        // Набор запретных знаков у каждой ОС свой; имя должно годиться для любой — файл
+        // партии переносят между машинами.
+        foreach (var c in Path.GetInvalidFileNameChars().Concat("\\/:*?\"<>|")) name = name.Replace(c, '_');
         return name;
 
         // «?» в PGN означает «имя неизвестно» — в имя файла его не пускаем.
@@ -933,15 +982,15 @@ public sealed class MainForm : Form
             _game.Headers.GetValueOrDefault(key)?.Trim() is { Length: > 0 } value && value != "?" ? value : null;
     }
 
-    private void CopyPgn()
+    private async Task CopyPgnAsync()
     {
-        Clipboard.SetText(Pgn.Write(_game));
+        await _dialogs.SetClipboardTextAsync(Pgn.Write(_game));
         _searchStatus.Text = "PGN скопирован в буфер обмена.";
     }
 
     private async Task PastePgnAsync()
     {
-        var text = Clipboard.GetText();
+        var text = await _dialogs.GetClipboardTextAsync();
         if (string.IsNullOrWhiteSpace(text)) return;
         Game game;
         try
@@ -951,24 +1000,26 @@ public sealed class MainForm : Form
         }
         catch (Exception ex)
         {
-            MessageBox.Show(this, "Не удалось разобрать PGN: " + ex.Message, "Ошибка",
-                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            await _dialogs.ShowMessageAsync("Ошибка", "Не удалось разобрать PGN: " + ex.Message);
             return;
         }
 
         await StartNewGameAsync(game);
     }
 
-    private void CopyFen()
+    private async Task CopyFenAsync()
     {
-        Clipboard.SetText(_game.CurrentPosition.ToFen());
+        await _dialogs.SetClipboardTextAsync(_game.CurrentPosition.ToFen());
         _searchStatus.Text = "FEN скопирован в буфер обмена.";
     }
 
-    private void OnCommentChanged(object? sender, EventArgs e)
+    private async Task PasteFenAsync() => await LoadFenAsync(await _dialogs.GetClipboardTextAsync() ?? string.Empty);
+
+    private void OnCommentChanged()
     {
         if (_suppressCommentEvents || _editing || _game.Current.IsRoot) return;
-        _game.Current.Comment = string.IsNullOrWhiteSpace(_commentBox.Text) ? null : _commentBox.Text.Trim();
+        var text = _commentBox.Text;
+        _game.Current.Comment = string.IsNullOrWhiteSpace(text) ? null : text.Trim();
         _moveList.Reload();
     }
 
@@ -981,14 +1032,13 @@ public sealed class MainForm : Form
 
         if (_gameAnalysisCts != null)
         {
-            MessageBox.Show(this, "Идёт разбор партии. Дождитесь его окончания или прервите разбор.",
-                "Редактор позиции", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            await _dialogs.ShowMessageAsync("Редактор позиции",
+                "Идёт разбор партии. Дождитесь его окончания или прервите разбор.");
             return;
         }
         if (_engineBusyWithMove)
         {
-            MessageBox.Show(this, "Движок сейчас обдумывает ход.",
-                "Редактор позиции", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            await _dialogs.ShowMessageAsync("Редактор позиции", "Движок сейчас обдумывает ход.");
             return;
         }
 
@@ -1000,7 +1050,7 @@ public sealed class MainForm : Form
         _editorPanel.LoadFrom(_game.CurrentPosition);
 
         _board.Mode = BoardMode.Edit;
-        _board.LastMove = Chess.Move.None;
+        _board.LastMove = Move.None;
         _lines.Clear();
         _linesView.Items.Clear();
         _board.ClearArrows();
@@ -1009,48 +1059,70 @@ public sealed class MainForm : Form
         _evalBar.Clear();
         UpdateEngineControlsEnabled();
 
-        _savedSplitterDistance = _rightSplit.SplitterDistance;
-        _rightSplit.SplitterDistance = Math.Min(
-            Math.Max(_rightSplit.SplitterDistance, 430),
-            Math.Max(_rightSplit.Panel1MinSize, _rightSplit.Height - _rightSplit.Panel2MinSize - _rightSplit.SplitterWidth));
+        // Редактору нужно больше высоты, чем панели движка: раздвигаем верхнюю часть,
+        // а при выходе возвращаем как было.
+        var rows = _rightGrid.RowDefinitions;
+        _savedRows = (rows[0].Height, rows[2].Height);
+        var total = _rightGrid.Bounds.Height;
+        if (total > 0 && rows[0].ActualHeight < EditorMinHeight)
+        {
+            var height = Math.Min(EditorMinHeight, Math.Max(rows[0].MinHeight, total - 6 - rows[2].MinHeight));
+            rows[0].Height = new GridLength(height, GridUnitType.Pixel);
+            rows[2].Height = new GridLength(1, GridUnitType.Star);
+        }
 
-        _enginePanel.Visible = false;
-        _editorPanel.Visible = true;
-        _editButton.Text = "Выйти из редактора";
+        _enginePanel.IsVisible = false;
+        _editorHost.IsVisible = true;
+        _editButton.Content = "Выйти из редактора";
         SetPlayControlsEnabled(false);
 
         _resultStatus.Text = "Редактор позиции";
+        _resultStatus.Foreground = Look.Text;
         _searchStatus.Text = "Выберите фигуру в палитре и щёлкайте по доске. Правая кнопка мыши убирает фигуру.";
         SyncEditorToBoard();
     }
 
     /// <summary>Выходит из редактора: либо начинает партию с расставленной позиции, либо отменяет правки.</summary>
-    private void EndPositionEdit(bool apply, string? fen)
+    private async Task EndPositionEditAsync(bool apply, string? fen)
     {
-        if (!_editing) return;
+        if (!_editing || _confirmingEdit) return;
 
         if (apply && fen != null && _game.MainLine().Count > 0)
         {
-            var answer = MessageBox.Show(this,
-                "Будет создана новая партия с этой позиции, а ходы текущей партии потеряются.\r\n\r\nПродолжить?",
-                "Редактор позиции", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
-            if (answer != DialogResult.Yes) return;
+            // Пока вопрос на экране, второй выход из редактора (Esc, кнопка) не начинаем.
+            _confirmingEdit = true;
+            bool confirmed;
+            try
+            {
+                confirmed = await _dialogs.ConfirmAsync("Редактор позиции",
+                    "Будет создана новая партия с этой позиции, а ходы текущей партии потеряются.\n\nПродолжить?");
+            }
+            finally
+            {
+                _confirmingEdit = false;
+            }
+            if (!confirmed || !_editing) return;
         }
 
         _editing = false;
         _board.Mode = BoardMode.Play;
-        _editorPanel.Visible = false;
-        _enginePanel.Visible = true;
-        _editButton.Text = "Редактор позиции";
+        _editorHost.IsVisible = false;
+        _enginePanel.IsVisible = true;
+        _editButton.Content = "Редактор позиции";
         SetPlayControlsEnabled(true);
 
         // SetPlayControlsEnabled включает панель инструментов целиком, в том числе кнопку
         // «Анализ», — возвращаем ей состояние, которое диктуют подсказки.
         ApplyEngineHints();
 
-        if (_savedSplitterDistance > 0) _rightSplit.SplitterDistance = _savedSplitterDistance;
+        if (_savedRows is { } saved)
+        {
+            _rightGrid.RowDefinitions[0].Height = saved.Top;
+            _rightGrid.RowDefinitions[2].Height = saved.Bottom;
+            _savedRows = null;
+        }
 
-        if (apply && fen != null) _ = LoadFenAsync(fen);
+        if (apply && fen != null) await LoadFenAsync(fen);
         else RefreshAll();
     }
 
@@ -1066,20 +1138,20 @@ public sealed class MainForm : Form
     /// <summary>Отключает всё, что относится к игре и движку, пока идёт расстановка.</summary>
     private void SetPlayControlsEnabled(bool enabled)
     {
-        _moveList.Enabled = enabled;
-        _navPanel.Enabled = enabled;
-        _commentBox.Enabled = enabled && !_game.Current.IsRoot;
-        _playModeBox.Enabled = enabled;
-        _difficultyBox.Enabled = enabled;
+        _moveList.IsEnabled = enabled;
+        _navPanel.IsEnabled = enabled;
+        _commentBox.IsEnabled = enabled && !_game.Current.IsRoot;
+        _playModeBox.IsEnabled = enabled;
+        _difficultyBox.IsEnabled = enabled;
 
-        // Пункты меню отключаем целиком: их горячие клавиши (Ctrl+N, Ctrl+V и другие)
-        // иначе сработают прямо из-под редактора и подменят партию.
-        _fileMenu.Enabled = enabled;
-        _engineMenu.Enabled = enabled;
+        // Пункты меню отключаем целиком: их горячие клавиши иначе сработают прямо из-под
+        // редактора и подменят партию.
+        _fileMenu.IsEnabled = enabled;
+        _engineMenu.IsEnabled = enabled;
 
-        foreach (ToolStripItem item in _toolStrip.Items)
+        foreach (var item in _toolBar.Children)
         {
-            if (!ReferenceEquals(item, _editButton)) item.Enabled = enabled;
+            if (!ReferenceEquals(item, _editButton)) item.IsEnabled = enabled;
         }
     }
 
@@ -1094,14 +1166,14 @@ public sealed class MainForm : Form
         var position = node.Position;
 
         _board.Position = position;
-        _board.LastMove = node.IsRoot ? Chess.Move.None : node.Move;
+        _board.LastMove = node.IsRoot ? Move.None : node.Move;
         _board.InteractionEnabled = !_engineBusyWithMove && position.LegalMoves.Count > 0;
 
         _fenBox.Text = position.ToFen();
 
         _suppressCommentEvents = true;
         _commentBox.Text = node.Comment ?? string.Empty;
-        _commentBox.Enabled = !node.IsRoot;
+        _commentBox.IsEnabled = !node.IsRoot;
         _suppressCommentEvents = false;
 
         _moveList.Reload();
@@ -1113,7 +1185,7 @@ public sealed class MainForm : Form
         ResetEngineOutput();
         UpdateEngineControlsEnabled();
 
-        if (startAnalysis) _ = RefreshAnalysisAsync();
+        if (startAnalysis) Fire(RefreshAnalysisAsync);
     }
 
     /// <summary>
@@ -1163,8 +1235,8 @@ public sealed class MainForm : Form
     {
         var free = _engine.IsRunning && !_engineBusyWithMove && _gameAnalysisCts == null && !_editing
                    && EngineLimit == null;
-        _hintButton.Enabled = free;
-        _playBestButton.Enabled = free;
+        _hintButton.IsEnabled = free;
+        _playBestButton.IsEnabled = free;
     }
 
     private void UpdateResultStatus()
@@ -1173,7 +1245,7 @@ public sealed class MainForm : Form
         var (state, reason) = _game.EvaluateState(node);
 
         _resultStatus.Text = GameResultText.StatusLine(state, reason, node.Position);
-        _resultStatus.ForeColor = GameResultText.StatusColor(state);
+        _resultStatus.Foreground = Look.Brush(GameResultStyle.StatusColor(state));
 
         UpdateResultBanner(node, state, reason);
     }
@@ -1196,7 +1268,7 @@ public sealed class MainForm : Form
         _board.ShowResultBanner(
             GameResultText.Headline(state, reason),
             GameResultText.Score(state),
-            GameResultText.BannerStyle(state));
+            GameResultStyle.BannerStyle(state));
     }
 
     /// <summary>Пока движок не дал оценку, показываем материальный баланс.</summary>
@@ -1224,9 +1296,11 @@ public sealed class MainForm : Form
         {
             _engineStatus.Text = "Движок: не найден";
             _adviceBox.Text =
-                "Stockfish не найден.\r\n\r\n" +
-                "Скачайте движок с stockfishchess.org/download, распакуйте и укажите путь: меню «Движок» → «Настройки движка…».\r\n" +
-                "Можно также положить stockfish.exe в папку engine рядом с программой — он подхватится сам.";
+                "Stockfish не найден.\n\n" +
+                "Скачайте движок с stockfishchess.org/download (в Linux и macOS его можно поставить " +
+                "пакетным менеджером) и укажите путь: меню «Движок» → «Настройки движка…».\n" +
+                "Можно также положить исполняемый файл Stockfish в папку engine рядом с программой — " +
+                "он подхватится сам.";
             return;
         }
 
@@ -1258,7 +1332,7 @@ public sealed class MainForm : Form
             };
             engine.Unresponsive += (sender, reason) =>
             {
-                if (sender is UciEngine source) _ = HandleEngineWedgedAsync(source, reason);
+                if (sender is UciEngine source) Fire(() => HandleEngineWedgedAsync(source, reason));
             };
 
             await engine.StartAsync(path);
@@ -1401,7 +1475,7 @@ public sealed class MainForm : Form
         {
             _searchStatus.Text = "Движок не отвечает: " + reason;
             _adviceBox.Text =
-                "Движок повторно перестал отвечать (" + reason + ").\r\n\r\n" +
+                "Движок повторно перестал отвечать (" + reason + ").\n\n" +
                 "Проверьте путь и настройки: меню «Движок» → «Настройки движка…», " +
                 "затем «Перезапустить движок».";
             return;
@@ -1426,15 +1500,15 @@ public sealed class MainForm : Form
 
     private void ShowUciLog()
     {
-        if (_uciLogForm is { IsDisposed: false })
+        if (_uciLogWindow != null)
         {
-            _uciLogForm.Activate();
+            _uciLogWindow.Activate();
             return;
         }
 
-        _uciLogForm = new UciLogForm(_uciLog);
-        _uciLogForm.FormClosed += (_, _) => _uciLogForm = null;
-        _uciLogForm.Show(this);
+        _uciLogWindow = new UciLogWindow(_uciLog);
+        _uciLogWindow.Closed += (_, _) => _uciLogWindow = null;
+        _uciLogWindow.Show(this);
     }
 
     /// <summary>Сохраняет хвост журнала рядом с настройками — чтобы сбой можно было разобрать потом.</summary>
@@ -1476,19 +1550,16 @@ public sealed class MainForm : Form
         // в полную силу) или оборвали бы разбор партии на полуслове.
         if (_engineBusyWithMove || _gameAnalysisCts != null)
         {
-            MessageBox.Show(this, _engineBusyWithMove
-                    ? "Движок сейчас обдумывает ход. Откройте настройки, когда он походит."
-                    : "Идёт разбор партии. Дождитесь его окончания или прервите разбор.",
-                "Настройки движка", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            await _dialogs.ShowMessageAsync("Настройки движка", _engineBusyWithMove
+                ? "Движок сейчас обдумывает ход. Откройте настройки, когда он походит."
+                : "Идёт разбор партии. Дождитесь его окончания или прервите разбор.");
             return;
         }
 
         var previousPath = _settings.EnginePath;
-        using var dialog = new EngineSettingsForm(_settings);
-        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        if (!await _dialogs.EditEngineSettingsAsync(_settings)) return;
 
-        if (!string.Equals(previousPath, _settings.EnginePath, StringComparison.OrdinalIgnoreCase) ||
-            !_engine.IsRunning)
+        if (!EngineLocator.PathComparer.Equals(previousPath, _settings.EnginePath) || !_engine.IsRunning)
         {
             if (!string.IsNullOrWhiteSpace(_settings.EnginePath)) await StartEngineAsync(_settings.EnginePath!);
         }
@@ -1520,25 +1591,25 @@ public sealed class MainForm : Form
         _settings.ShowEngineHints = !_settings.ShowEngineHints;
         _settings.Save();
         ApplyEngineHints();
-        _ = RefreshAnalysisAsync();
+        Fire(RefreshAnalysisAsync);
     }
 
     /// <summary>Приводит интерфейс в соответствие с настройкой подсказок.</summary>
     private void ApplyEngineHints()
     {
         var on = _settings.ShowEngineHints;
-        _engineHintsMenuItem.Checked = on;
+        SetChecked(_engineHintsMenuItem, on);
 
         // Подчинённые переключатели гасим, а не переписываем: их галочки показывают запомненное
         // состояние, к которому вернёмся, когда подсказки включат обратно.
-        _arrowMenuItem.Enabled = on;
-        _analysisMenuItem.Enabled = on;
-        _analysisButton.Enabled = on;
+        _arrowMenuItem.IsEnabled = on;
+        _analysisMenuItem.IsEnabled = on;
+        _analysisButton.IsEnabled = on;
+        _analysisButton.IsChecked = _settings.AutoAnalyze;
 
         // Пустая таблица с шапкой «Оценка · Глубина · Вариант» выглядит как поломка, поэтому
-        // без подсказок убираем и шапку. Строку разметки не сворачиваем: высоты у панели
-        // фиксированные, и вместо списка осталась бы дыра.
-        _linesView.HeaderStyle = on ? ColumnHeaderStyle.Nonclickable : ColumnHeaderStyle.None;
+        // без подсказок убираем и шапку.
+        _linesHeader.IsVisible = on;
 
         if (_editing) return;
 
@@ -1559,9 +1630,11 @@ public sealed class MainForm : Form
 
         _settings.AutoAnalyze = !_settings.AutoAnalyze;
         _settings.Save();
-        _analysisMenuItem.Checked = _settings.AutoAnalyze;
-        _analysisButton.Checked = _settings.AutoAnalyze;
-        _ = RefreshAnalysisAsync();
+        SetChecked(_analysisMenuItem, _settings.AutoAnalyze);
+        // Кнопка-переключатель при щелчке меняет своё состояние сама; выставляем явно, чтобы
+        // оно совпадало с настройкой и при переключении пробелом или из меню.
+        _analysisButton.IsChecked = _settings.AutoAnalyze;
+        Fire(RefreshAnalysisAsync);
     }
 
     /// <summary>Показывает итог действия движка так, чтобы возврат к анализу его не стёр.</summary>
@@ -1653,7 +1726,7 @@ public sealed class MainForm : Form
         if (info.Pv.Length == 0) return;
 
         var position = _game.CurrentPosition;
-        var firstMove = Chess.Move.FromUci(info.Pv[0]);
+        var firstMove = Move.FromUci(info.Pv[0]);
         if (!position.TryFindMove(firstMove.From, firstMove.To, firstMove.Promotion, out _)) return;
 
         _lines[info.MultiPv] = info;
@@ -1684,18 +1757,16 @@ public sealed class MainForm : Form
         var position = _game.CurrentPosition;
         var whiteToMove = position.SideToMove == PieceColor.White;
 
-        _linesView.BeginUpdate();
+        // Строки приходят десятками в секунду: выбранную сохраняем, иначе двойной щелчок
+        // по варианту попадал бы в уже пересобранный список без выбора.
+        var selected = _linesView.SelectedIndex;
         _linesView.Items.Clear();
         foreach (var (key, info) in _lines.OrderBy(p => p.Key))
         {
-            var item = new ListViewItem(info.ScoreText(whiteToMove));
-            item.SubItems.Add(info.Depth.ToString());
-            item.SubItems.Add(PvToSan(position, info.Pv, 14));
-            item.Tag = info;
-            if (key == 1) item.ForeColor = Color.FromArgb(150, 220, 150);
-            _linesView.Items.Add(item);
+            _linesView.Items.Add(new EngineLineRow(info.ScoreText(whiteToMove), info.Depth.ToString(),
+                PvToSan(position, info.Pv, 14), info, key == 1));
         }
-        _linesView.EndUpdate();
+        if (selected >= 0 && selected < _linesView.Items.Count) _linesView.SelectedIndex = selected;
     }
 
     private void UpdateArrows()
@@ -1708,12 +1779,12 @@ public sealed class MainForm : Form
 
         var arrows = (from pair in _lines.OrderByDescending(p => p.Key)
             where pair.Value.Pv.Length != 0
-            let move = Chess.Move.FromUci(pair.Value.Pv[0])
+            let move = Move.FromUci(pair.Value.Pv[0])
             where !move.IsNone
             let color = pair.Key == 1
                 ? Color.FromArgb(200, 90, 180, 90)
                 : Color.FromArgb(110, 90, 140, 200)
-            select new BoardArrow(move.From, move.To, color, pair.Key == 1 ? 1f : 0.7f)).ToList();
+            select new BoardArrow(move.From, move.To, color, pair.Key == 1 ? 1 : 0.7)).ToList();
         _board.SetArrows(arrows);
     }
 
@@ -1724,14 +1795,14 @@ public sealed class MainForm : Form
         var sb = new StringBuilder();
 
         var side = whiteToMove ? "белых" : "чёрных";
-        sb.AppendLine($"Ход {side}. Оценка: {best.ScoreText(whiteToMove)} (плюс — перевес белых).");
+        sb.Append($"Ход {side}. Оценка: {best.ScoreText(whiteToMove)} (плюс — перевес белых).").Append('\n');
 
         if (best.Pv.Length > 0)
         {
-            var move = Chess.Move.FromUci(best.Pv[0]);
+            var move = Move.FromUci(best.Pv[0]);
             if (position.TryFindMove(move.From, move.To, move.Promotion, out var legal))
-                sb.AppendLine($"Лучший ход: {position.ToSan(legal)}.");
-            sb.AppendLine($"Главный вариант: {PvToSan(position, best.Pv, 10)}");
+                sb.Append($"Лучший ход: {position.ToSan(legal)}.").Append('\n');
+            sb.Append($"Главный вариант: {PvToSan(position, best.Pv, 10)}").Append('\n');
         }
 
         var node = _game.Current;
@@ -1741,13 +1812,13 @@ public sealed class MainForm : Form
                 ? parent.EvalCp.Value - node.EvalCp.Value
                 : node.EvalCp.Value - parent.EvalCp.Value;
             if (loss > 30)
-                sb.AppendLine($"Сделанный ход {node.San} уступает лучшему примерно {Centipawns(loss)}.");
+                sb.Append($"Сделанный ход {node.San} уступает лучшему примерно {Centipawns(loss)}.").Append('\n');
         }
 
         _adviceBox.Text = sb.ToString();
     }
 
-    private static string PvToSan(Position start, IReadOnlyList<string> pv, int maxMoves)
+    private static string PvToSan(ChessPosition start, IReadOnlyList<string> pv, int maxMoves)
     {
         var sb = new StringBuilder();
         var position = start;
@@ -1756,7 +1827,7 @@ public sealed class MainForm : Form
         foreach (var uci in pv)
         {
             if (count >= maxMoves) break;
-            var raw = Chess.Move.FromUci(uci);
+            var raw = Move.FromUci(uci);
             if (!position.TryFindMove(raw.From, raw.To, raw.Promotion, out var move)) break;
 
             if (position.SideToMove == PieceColor.White) sb.Append(position.FullmoveNumber).Append(". ");
@@ -1772,10 +1843,9 @@ public sealed class MainForm : Form
 
     private void OnEngineLineDoubleClick(object? sender, EventArgs e)
     {
-        if (_linesView.SelectedItems.Count == 0) return;
-        if (_linesView.SelectedItems[0].Tag is not EngineInfo info || info.Pv.Length == 0) return;
+        if (_linesView.SelectedItem is not EngineLineRow { Info: var info } || info.Pv.Length == 0) return;
 
-        var raw = Chess.Move.FromUci(info.Pv[0]);
+        var raw = Move.FromUci(info.Pv[0]);
         if (_game.CurrentPosition.TryFindMove(raw.From, raw.To, raw.Promotion, out var move)) ApplyUserMove(move);
     }
 
@@ -1835,8 +1905,8 @@ public sealed class MainForm : Form
         if (_editing) return;
         if (!_engine.IsRunning)
         {
-            MessageBox.Show(this, "Движок не запущен. Укажите путь к Stockfish в настройках движка.",
-                "Движок", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            await _dialogs.ShowMessageAsync("Движок",
+                "Движок не запущен. Укажите путь к Stockfish в настройках движка.");
             return;
         }
         if (_engineBusyWithMove || _gameAnalysisCts != null) return;
@@ -1995,35 +2065,32 @@ public sealed class MainForm : Form
         // разобрана движком соперника, а не полным.
         if (_engineBusyWithMove)
         {
-            MessageBox.Show(this, "Движок сейчас обдумывает ход.", "Разбор партии",
-                MessageBoxButtons.OK, MessageBoxIcon.Information);
+            await _dialogs.ShowMessageAsync("Разбор партии", "Движок сейчас обдумывает ход.");
             return;
         }
         if (!_engine.IsRunning)
         {
-            MessageBox.Show(this, "Сначала укажите путь к Stockfish в настройках движка.",
-                "Движок не запущен", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            await _dialogs.ShowMessageAsync("Движок не запущен",
+                "Сначала укажите путь к Stockfish в настройках движка.");
             return;
         }
 
         if (_gameAnalysisCts != null)
         {
-            _gameAnalysisCts.Cancel();
+            await _gameAnalysisCts.CancelAsync();
             return;
         }
 
         if (EngineLimit != null)
         {
-            MessageBox.Show(this, EngineLimitText, "Разбор партии",
-                MessageBoxButtons.OK, MessageBoxIcon.Information);
+            await _dialogs.ShowMessageAsync("Разбор партии", EngineLimitText);
             return;
         }
 
         var line = _game.MainLine();
         if (line.Count == 0)
         {
-            MessageBox.Show(this, "В партии нет ходов.", "Разбор партии",
-                MessageBoxButtons.OK, MessageBoxIcon.Information);
+            await _dialogs.ShowMessageAsync("Разбор партии", "В партии нет ходов.");
             return;
         }
 
@@ -2038,7 +2105,7 @@ public sealed class MainForm : Form
 
         List<MoveNode> nodes = [_game.Root, .. line];
 
-        _progress.Visible = true;
+        _progress.IsVisible = true;
         _progress.Minimum = 0;
         _progress.Maximum = nodes.Count;
         _progress.Value = 0;
@@ -2101,7 +2168,7 @@ public sealed class MainForm : Form
         {
             if (ReferenceEquals(_gameAnalysisCts, cts)) _gameAnalysisCts = null;
             cts.Dispose();
-            _progress.Visible = false;
+            _progress.IsVisible = false;
             UpdateEngineControlsEnabled();
             _board.InteractionEnabled = !_editing && _game.CurrentPosition.LegalMoves.Count > 0;
             _moveList.Reload();
@@ -2151,56 +2218,24 @@ public sealed class MainForm : Form
 
     // ------------------------------------------------------------ Мелочи
 
-    private void ShowHelp()
+    private Task ShowHelpAsync()
     {
-        MessageBox.Show(this,
-            "Ходы: перетащите фигуру мышью или щёлкните по ней и по целевой клетке.\r\n" +
-            "Стрелки ← → — назад/вперёд по партии, Home/End — в начало/конец, Del — удалить ход с продолжением.\r\n" +
+        var command = OperatingSystem.IsMacOS() ? "Cmd" : "Ctrl";
+        return _dialogs.ShowMessageAsync("Возможности программы",
+            "Ходы: перетащите фигуру мышью или щёлкните по ней и по целевой клетке.\n" +
+            "Стрелки ← → — назад/вперёд по партии, Home/End — в начало/конец, Del — удалить ход с продолжением.\n" +
             "F — перевернуть доску, Пробел — включить/выключить анализ, " +
-            "H — показать/скрыть подсказки движка.\r\n" +
+            "H — показать/скрыть подсказки движка.\n" +
             "Без подсказок движок молчит: нет ни советов, ни стрелок, ни списка вариантов, " +
             "и постоянный анализ не идёт. Кнопки «Подсказка», «Сыграть лучший» и " +
-            "«Разобрать партию» по-прежнему работают по запросу.\r\n\r\n" +
-            "Ctrl+E — редактор позиции: выберите фигуру в палитре и щёлкайте по доске, правая кнопка убирает фигуру, " +
-            "фигуры можно перетаскивать. Esc — выйти без изменений.\r\n\r\n" +
-            "Ход, сделанный не в конце партии, создаёт вариант — кнопка ↑ делает его основной линией.\r\n" +
-            "Двойной щелчок по строке анализа делает первый ход этого варианта на доске.\r\n" +
-            "«Разобрать партию» прогоняет движок по всем позициям и расставляет знаки ?!, ? и ??.\r\n\r\n" +
+            "«Разобрать партию» по-прежнему работают по запросу.\n\n" +
+            $"{command}+E — редактор позиции: выберите фигуру в палитре и щёлкайте по доске, " +
+            "правая кнопка убирает фигуру, фигуры можно перетаскивать. Esc — выйти без изменений.\n\n" +
+            "Ход, сделанный не в конце партии, создаёт вариант — кнопка «Вариант→» делает его основной линией.\n" +
+            "Двойной щелчок по строке анализа делает первый ход этого варианта на доске.\n" +
+            "«Разобрать партию» прогоняет движок по всем позициям и расставляет знаки ?!, ? и ??.\n\n" +
             "«Сложность» задаёт силу соперника и действует только на его ход: подсказки, шкала " +
-            "оценки, стрелки и разбор партии всегда считаются движком на полной силе.\r\n" +
-            "Поля «Уровень игры» и «Рейтинг Эло» в настройках движка работают при сложности «Своя».",
-            "Возможности программы", MessageBoxButtons.OK, MessageBoxIcon.Information);
-    }
-
-    private string? Prompt(string message, string title, string initial)
-    {
-        using var dialog = new Form
-        {
-            Text = title,
-            FormBorderStyle = FormBorderStyle.FixedDialog,
-            StartPosition = FormStartPosition.CenterParent,
-            ClientSize = new Size(560, 130),
-            MaximizeBox = false,
-            MinimizeBox = false
-        };
-
-        var label = new Label { Text = message, Dock = DockStyle.Top, Height = 26, Padding = new Padding(10, 6, 0, 0) };
-        var input = new TextBox { Text = initial, Dock = DockStyle.Top, Margin = new Padding(10) , Width = 520 };
-        var buttons = new FlowLayoutPanel { Dock = DockStyle.Bottom, FlowDirection = FlowDirection.RightToLeft, Height = 44 };
-        var ok = new Button { Text = "ОК", DialogResult = DialogResult.OK, Width = 90 };
-        var cancel = new Button { Text = "Отмена", DialogResult = DialogResult.Cancel, Width = 90 };
-        buttons.Controls.Add(ok);
-        buttons.Controls.Add(cancel);
-
-        var host = new Panel { Dock = DockStyle.Fill, Padding = new Padding(10) };
-        host.Controls.Add(input);
-
-        dialog.Controls.Add(host);
-        dialog.Controls.Add(buttons);
-        dialog.Controls.Add(label);
-        dialog.AcceptButton = ok;
-        dialog.CancelButton = cancel;
-
-        return dialog.ShowDialog(this) == DialogResult.OK ? input.Text : null;
+            "оценки, стрелки и разбор партии всегда считаются движком на полной силе.\n" +
+            "Поля «Уровень игры» и «Рейтинг Эло» в настройках движка работают при сложности «Своя».");
     }
 }
